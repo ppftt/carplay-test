@@ -8,7 +8,7 @@
       "name": "CarPlay Full",
       "version": "0.6.16-type111",
       "versionCode": 36,
-      "summary": "TEST VERSION, not run in a car yet. CarPlay Full 0.6.16 that also tells a wireless adapter which screen is the driver display. IHU 3.2 only.",
+      "summary": "TEST VERSION of CarPlay Full 0.6.16: the map on the driver display with a wireless adapter. Works with Carlinkit Mini Ultra 3 and Ottocast Mini Cube 3.0. Tried on an IHU 3.2 only.",
       "author": "nis057489, changed by ppftt",
       "url": "packages/0x000000DB-0.6.16-type111.zip",
       "size": 469661,
