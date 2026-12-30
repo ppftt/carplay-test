@@ -1,7 +1,7 @@
 # CarPlay Full, a test version
 
 > [!CAUTION]
-> **Tried in cars with an IHU 3.2 only.** Installing unofficial software can permanently damage your car's head unit. It comes without any warranty.
+> **Tried in cars with an IHU 3.2 only.** It can be installed on an IHU 3.0 and 3.1 too, but nobody has run it there yet: only try it while parked. Installing unofficial software can permanently damage your car's head unit. It comes without any warranty.
 
 This is [CarPlay Full](https://github.com/nis057489/Sensus_Fullscreen_Carplay) 0.6.16 by nis057489 with one change, for one question: does the map on the driver display work
 through a wireless CarPlay adapter if the car says which of its two screens is which?
@@ -23,6 +23,19 @@ Yes, with two of the three adapters tried. All of it was with an **IHU 3.2**; no
 Not known: whether 0.6.16 without the change would have worked with the Mini Ultra 3 as well: there is no comparison of the two on record.
 
 It is not a release of nis057489: please do not report its faults there.
+
+## Test it on an IHU 3.0 or 3.1
+
+0.6.16 itself runs on these, and this version passes the same tests for an IHU 3.0 in the emulator. What the change does in a real one is not known.
+It only matters with the map on, and the map is off until you turn it on.
+
+1. Install it as below and restart the head unit. Do all of this while parked.
+2. Put a USB stick (FAT32) with an empty folder `CarPlay-logs` into the car.
+3. With the iPhone and the adapter unplugged, open CarPlay Full and choose **On** beside **Map on the driver display**.
+4. Choose **Show Map** in the car's own settings for the driver display, and connect the adapter.
+5. Say how it went in the [issues](https://github.com/ppftt/carplay-test/issues) here: IHU version, adapter and its firmware, whether CarPlay came up, whether the map did, and the logs.
+
+If CarPlay does not come up, unplug the adapter and choose **Off**. If the app says that it does not know the car's CarPlay program, it changes nothing: tell us the number it shows.
 
 ## Install it
 
