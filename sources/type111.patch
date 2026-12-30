@@ -1,0 +1,65 @@
+# On CarPlay Full 0.6.16 (Sensus_Fullscreen_Carplay 112f550, Sensus-CarPlay-Core 3af7ee7), both by nis057489
+diff --git a/core/inside.c b/core/inside.c
+index 4446b32..55b60d1 100644
+--- a/core/inside.c
++++ b/core/inside.c
+@@ -212,6 +212,7 @@ HERE u32 inside_on_info(inside *p, u32 *r)
+   if (p->at.async && (!p->client_session || kept[4] != p->client_session)) return go_on;      /* the stream could not be answered, nor its end be seen */
+   u32 answer = kept[1], screens = a_list(p, answer, p->at.k_displays), d = screens ? dictionary(p) : 0;
+   if (!d) { p->error = 1; return go_on; }
++  number(p, d, p->at.k_type, MAP_STREAM);              /* an iPhone does without. An adapter for CarPlay without a cable may tell the screens apart by it: head units of VW say it too */
+   number(p, d, p->at.k_features, 0); number(p, d, p->at.k_fps, p->fps);
+   number(p, d, p->at.k_width, p->width); number(p, d, p->at.k_height, p->height); number(p, d, p->at.k_wide, p->wide_mm); number(p, d, p->at.k_high, p->high_mm);
+   word(p, d, LIB(p->at.k_uuid), p->id);
+diff --git a/core/inside.h b/core/inside.h
+index 908e4e5..aecb70e 100644
+--- a/core/inside.h
++++ b/core/inside.h
+@@ -2,7 +2,7 @@
+ #pragma once
+ #include "util.h"
+ 
+-enum { INSIDE_MAGIC = 0x50414D39, INSIDE_ROOM = 512 << 10, INSIDE_RING = 1 << 20, INSIDE_SETTINGS = 512 };      /* the magic is raised with every change of this file or of inside.c */
++enum { INSIDE_MAGIC = 0x50414DD1, INSIDE_ROOM = 512 << 10, INSIDE_RING = 1 << 20, INSIDE_SETTINGS = 512 };      /* the magic is raised with every change of this file or of inside.c */
+ enum { HOOK_INFO, HOOK_SESSION, HOOK_SETUP, HOOK_REPORT, HOOK_OVER, HOOK_TELL, HOOK_ANSWER, HOOK_READER, HOOKS };      /* the last one: where our thread begins. An IHU 3.0 starts a thread as ARM code, whatever the address says */
+ enum { DO_THREAD, DO_WAIT, DO_CLOSE, DO_ACCEPT, DO_RECV, DO_CLOSESOCKET, DO_IOCTL, DO_SELECT, DO_TICKS, DO_SLEEP, DO_READ, DOES };
+ /* Two fingers. A report has for each its number, whether it is down, and x and y from 0 to 32767, the lower byte first. The unit's own has one finger, without a number */
+diff --git a/tests/test_unit.py b/tests/test_unit.py
+index 278233c..dfe15f5 100644
+--- a/tests/test_unit.py
++++ b/tests/test_unit.py
+@@ -2271,6 +2271,7 @@ def map_on(rate, way=0, paired=1, **more):
+     check("the code that was put there never left its own memory and the library's", not Dim.strayed, Dim.strayed[:5])
+     screen = Dim.told["displays"][-1]
+     check("the iPhone is told of a second screen, %d a second" % (15 if OLD else rate), len(Dim.told["displays"]) == 2 and (screen["widthPixels"], screen["heightPixels"], screen["maxFPS"], screen["features"]) == (640, 384, 15 if OLD else rate, 0), Dim.told)
++    check("it is said to be the kind of screen whose stream is 111, as an adapter for CarPlay without a cable may go by that", screen.get("type") == 111, screen)
+     check("with its safe area, inside it", (v := screen["viewAreas"][0]) and v["safeArea"]["originXPixels"] + v["safeArea"]["widthPixels"] <= 640 and v["safeArea"]["originYPixels"] + v["safeArea"]["heightPixels"] <= 384 and screen["initialViewArea"] == 0, screen)
+     check("and may ask for a map", Dim.told["extendedFeatures"] == ["altScreen", "viewAreas"] and Dim.features["enabledFeatures"] == ["altScreen", "viewAreas"], (Dim.told, Dim.features))
+     check("the stream it asks for has an answer, and the middle screen's is left to the library", Dim.answer.get("streams") == [{"type": 111, "dataPort": 7011}], Dim.answer)
+diff --git a/NOTICE.txt b/NOTICE.txt
+index cabe38e..7c9215c 100644
+--- a/NOTICE.txt
++++ b/NOTICE.txt
+@@ -1,5 +1,7 @@
+ CarPlay Full | Personal, noncommercial project
+ A changed copy of Lysview (https://github.com/Lystic317/lysviewv2.0), cut down to CarPlay in full view. Changed by nis057489 in December 2026.
++This is a test version, 0.6.16-type111, changed by ppftt on 30 December 2026: the second screen is said to be of type 111
++(carplay-core/core/inside.c). It is not a release of nis057489.
+ Experimental. Not affiliated with Volvo or Apple.
+ 
+ Copyright (C) 2026 Zephyre195
+diff --git a/app.conf b/app.conf
+index 3af78dd..8b9d160 100644
+--- a/app.conf
++++ b/app.conf
+@@ -4,8 +4,8 @@ PartNumber      = 22775293CP     ; its own: CARPLAYF on the keys of a phone
+ ApplicationName = CarPlay Full
+ Category        = 3              ; other
+ ViewProcess     = CarPlayFull.exe
+-Version         = 35             ; the number units compare: raise it for every release
+-VersionName     = 0.6.16         ; the version shown to people
++Version         = 36             ; the number units compare: raise it for every release
++VersionName     = 0.6.16-type111         ; the version shown to people
+ MemoryKB        = 65536
+ AudioPriority   = 1              ; other. With 0 (media) the car gives the app its sound when it is opened, and the radio goes silent
+ MaximizedTile   = 1

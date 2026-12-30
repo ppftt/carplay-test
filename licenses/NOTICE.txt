@@ -1,0 +1,20 @@
+CarPlay Full | Personal, noncommercial project
+A changed copy of Lysview (https://github.com/Lystic317/lysviewv2.0), cut down to CarPlay in full view. Changed by nis057489 in December 2026.
+This is a test version, 0.6.16-type111, changed by ppftt on 30 December 2026: the second screen is said to be of type 111
+(carplay-core/core/inside.c). It is not a release of nis057489.
+Experimental. Not affiliated with Volvo or Apple.
+
+Copyright (C) 2026 Zephyre195
+Copyright (C) 2026 aaayd (https://github.com/aaayd): the window, log, H.264, video decoder and drawing code come from
+SensusAuto 0.1.0-beta and SensusMirror 0.2.2-beta (https://github.com/aaayd/SPAppstore-Repo, branch beta).
+The iPhone's map on the driver display comes from Lysview 2.0 (https://github.com/Zephyre195/lysviewv2.0) by Zephyre195. It is decoded with FFmpeg's
+H.264 decoder: GNU Lesser General Public License 2.1 or later, see carplay-core.txt.
+
+This program is free software: GNU General Public License version 2, see GPL-2.0.txt. It comes without any warranty.
+Its source code goes with every copy, or is offered where the copy came from.
+
+The small runtime and CE build tools are by X119 and OpenIHU contributors: see openihu.txt (MIT).
+Credit to sls13n for Sensus Qt interface research (MIT).
+OpenIHU also showed that CarPlay can fill a Sensus screen, and what size in millimetres it needs.
+
+No vehicle software, CarPlay implementation or Qt libraries are included.
