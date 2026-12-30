@@ -1,7 +1,8 @@
 CarPlay Full | Personal, noncommercial project
 A changed copy of Lysview (https://github.com/Lystic317/lysviewv2.0), cut down to CarPlay in full view. Changed by nis057489 in December 2026.
-This is a test version, 0.6.16-type111, changed by ppftt on 30 December 2026: the second screen is said to be of type 111
-(carplay-core/core/inside.c). It is not a release of nis057489.
+
+This is a test version, 0.6.17-mapback, changed by ppftt on 30 December 2026: the way back to full view, by alew3 (qml/main.qml,
+carplay-core/core/carplay.c), and the return of the map on the driver display (carplay-core/core/map.c). It is not a release of nis057489.
 Experimental. Not affiliated with Volvo or Apple.
 
 Copyright (C) 2026 Zephyre195

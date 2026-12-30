@@ -1,0 +1,253 @@
+From 86e0c0c5dab07b9502475def1427aaa150d8f654 Mon Sep 17 00:00:00 2001
+From: alew3 <500714+alew3@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 17:03:28 +0000
+Subject: [PATCH 1/2] The app goes to full view whenever it is opened, and when
+ an iPhone comes
+
+Opened without an iPhone the app stayed in its tile on the home screen until one came, and one that came more than two minutes later did not lead to
+full view either: that is how it was found in a car with an IHU 3.2, where the app was opened and nothing else happened. After a message of the car's
+that was there for longer than three seconds, or a call, it stayed in the tile too, as if home had been pressed.
+
+Now opening the app leads to full view in any case, and so does an iPhone or a wireless adapter that connects while the tile is open, as with the car's
+own CarPlay page. If the unit has put the app on the home screen within 2.5 seconds after the beginning of a message, a call or the camera, it was not
+the home button: full view comes back when that is over, however long it takes. In the log of that car the unit did so 1.3 to 2 seconds after a message
+had come. The camera and calls go first: nothing is asked for before they are over. If the unit does not follow, it is asked again after 1.5 seconds,
+three times in all. In that log it was there within 0.3 seconds, 31 times of 31.
+
+The home button leads to the tile as before, and the app stays there.
+
+The tests of the page have a part for each of these; nine of them fail without the change.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+(cherry picked from commit f76833f, fitted to 0.6.17)
+---
+ README.md          |  4 ++--
+ qml/main.qml       | 35 +++++++++++++++++++++++++----------
+ tests/test_page.py | 20 ++++++++++++--------
+ 3 files changed, 39 insertions(+), 20 deletions(-)
+
+diff --git a/README.md b/README.md
+index 9629a5d..2848271 100644
+--- a/README.md
++++ b/README.md
+@@ -153,8 +153,8 @@ Good to know:
+   connected, and that is the upright one of full view.
+ * In the small view a tap only leads to full view. Touches are passed on to the iPhone in full view only: on the home screen the head
+   unit takes swipes for itself too, and turns its pages with them (tried in 0.1.2, and taken back).
+-* Opened without an iPhone, the app waits on the home screen. If the iPhone comes within two minutes, it goes to full view by
+-  itself. After that CarPlay starts in the tile.
++* The app goes to full view by itself when it is opened, and when an iPhone connects while its tile is open. After the home button
++  it stays in the tile.
+ * If CarPlay fills only the middle of the screen, the iPhone still has the car's own size. Unplug it and connect it again. If it
+   stays small, do step 1 again.
+ * **Use CarPlay only in this app while it runs.** The car's own CarPlay view can stay black meanwhile.
+diff --git a/qml/main.qml b/qml/main.qml
+index cfdb5ba..46cb93e 100644
+--- a/qml/main.qml
++++ b/qml/main.qml
+@@ -3,8 +3,8 @@
+ // The window covers all 768 x 1024 pixels, see-through; carplay-core/example/shell.cpp sets the properties below. 748 x 856 of it are the app's in
+ // full view. The core draws the iPhone's picture over this page.
+ //
+-// Opening the app is all there is to do: with an iPhone connected it asks for full view by itself, once for each opening. After the home button
+-// the lower part of CarPlay goes on in the app's place on the home screen; a tap there leads back to full view.
++// Opening the app is all there is to do: it asks for full view by itself, and so it does when an iPhone connects while the app is open on the home
++// screen. After the home button the lower part of CarPlay goes on in the app's place there; a tap on it leads back to full view.
+ // Only the first start is different: it asks once whether the map is wanted on the driver display, as nobody would find that otherwise.
+ //
+ // On an IHU 3.0 (`under`) the picture lies under this page and only in full view. So the page is see-through there, the tile leads to full view, and
+@@ -55,28 +55,43 @@ Item {
+ 
+     // ---- by itself: CarPlay in the tile and in full view, and the way from one to the other ----
+     property bool fresh: true                     // not in full view since the app was opened
+-    property bool opening: false                  // just opened: goes to full view as soon as an iPhone is there
++    property bool opening: false                  // on its way to full view by itself
++    property int asks: 0                          // how often the unit has been asked for that
+     property int was: 0                           // layoutState before this one
+     property bool returning: false                // the car took full view away for the camera or a call, and has put the app on the home screen after it
+     onLayoutStateChanged: {
+         returning = layoutState === 3 && was === 4 && lent > 0
+         was = layoutState
+-        if (returning) { if (lent === 2) goBack.restart(); else stays.restart() }
++        if (returning) { if (lent === 2) goBack.restart(); else if (!justLent.running) stays.restart() }
+         if (layoutState === 2) { fresh = true; opening = false }
+-        else if (layoutState === 3) { if (fresh && !opening) { opening = true; patience.restart(); if (car === 2 || car === 1 && waits) goFull.restart() } }
++        else if (layoutState === 3) { if (fresh) open() }
+         else if (layoutState === 4) { fresh = false; opening = false }
+     }
+     onShownChanged: if (shown) goLive.restart(); else { goLive.stop(); command(2, 0) }
+     onCarChanged: {
+-        if (opening && (car === 2 || car === 1 && waits)) goFull.restart()      // `setup` may be a moment behind here
+         if (car !== 2) return
+         steps = false                             // the iPhone has just come: that was the last step
+         if (shown) goLive.restart()
++        if (layoutState === 3) open()             // as the car's own page does it
+     }
+-    Timer { id: patience; interval: 120000; onTriggered: plane.opening = false }      // an iPhone that comes much later does not take the screen
+-    Timer { id: goFull; interval: 400; onTriggered: if (plane.opening && plane.layoutState === 3 && (plane.car === 2 || plane.setup)) plane.toFull() }      // the unit is still moving the tile
+-    onLentChanged: if (lent === 2 && returning) goBack.restart()      // whichever comes last
+-    Timer { id: goBack; interval: 400; onTriggered: if (plane.returning && plane.layoutState === 3) plane.toFull() }
++    function open() { opening = true; asks = 0; goFull.interval = 400; goFull.restart() }      // the unit is still moving the tile
++    Timer {
++        id: goFull
++        onTriggered: {
++            if (!plane.opening || plane.layoutState !== 3) return
++            var free = plane.lent !== 1           // the camera comes first
++            if (free && plane.asks >= 3) { plane.opening = false; return }
++            if (free) { plane.asks++; plane.fullScreenAsked() }
++            interval = free ? 1500 : 400          // in the log of a car the unit was there within 0.3 seconds, 31 times of 31. If it is not, it is asked again
++            restart()
++        }
++    }
++    onLentChanged: {
++        if (lent === 1) justLent.restart()
++        if (lent === 2 && returning) goBack.restart()      // whichever comes last
++    }
++    Timer { id: justLent; interval: 2500 }        // the unit leaves full view by itself 1.3 to 2 seconds after a message has come. Later than this it was the home button
++    Timer { id: goBack; interval: 400; onTriggered: if (plane.returning && plane.layoutState === 3 && plane.lent !== 1) plane.toFull() }
+     Timer { id: stays; interval: 1500; onTriggered: if (plane.lent === 1) plane.returning = false }      // home was pressed during a call: it stays there
+     Timer { id: goLive; interval: 500; onTriggered: if (plane.shown && plane.live < 1 && !plane.waits) plane.show() }
+     Timer { id: asked; interval: 1000 }           // until the answer is here, there is no button to press
+diff --git a/tests/test_page.py b/tests/test_page.py
+index 7e57e37..a40a2f1 100644
+--- a/tests/test_page.py
++++ b/tests/test_page.py
+@@ -122,8 +122,8 @@ wait = QTest.qWait
+ 
+ shown = lambda name: part(name).isVisible()
+ # the first start. Everything after this is with the answer that is remembered: off, and the video chip
+-place(3); wait(700); did("the first start: CarPlay is not asked for, also while the car's program is looked for"); asked("nor full view", 0)
+-tell(car=1, size=1); wait(600); asked("the question needs the room of full view, with or without an iPhone", 1); look("first, tile")
++place(3); wait(700); did("the first start: CarPlay is not asked for, also while the car's program is looked for"); asked("full view is, as at each opening", 1)
++place(4); tell(car=1, size=1); place(3); wait(600); asked("home without an answer: it stays there", 0); look("first, tile")
+ check("until that is there, it leads on", says() == "One question before the first start." and shown("toDim") and part("toDim").property("label") == "Continue" and not button(), says()); tap("toDim"); asked("by a tap too", 1)
+ place(4); wait(700); look("first, question"); check("then it asks", shown("ask") and not shown("steps") and not shown("dimPart") and not says() and not button()); did("and nothing goes on by itself")
+ tell(car=2); wait(1700); did("not with an iPhone either"); check("it still asks", shown("ask")); full.clear()
+@@ -152,11 +152,13 @@ check("with nothing of the page over it", not says() and not button())
+ tap("touch"); asked("a tap on the small picture leads to full view", 1); did("and is not passed on")
+ place(4); over("touch", lambda: place(3)); did("a finger that is down as full view is left was down there", (3, 1)); asked("and is no tap on the small picture as it lets go", 0)
+ tap("touch"); asked("the next tap is one", 1)
+-place(4); place(3); wait(700); asked("and home again", 0)
++place(4); place(3); wait(1700); asked("and home again", 0)
+ place(4); full.clear(); tell(lent=1); wait(300); place(3); wait(200); tell(lent=2); wait(600); asked("after the camera the app is on the home screen: full view by itself", 1)
++place(4); tell(lent=0); tell(lent=1); wait(1500); place(3); wait(2600); asked("a message of the car's, which has put the app there after 1.5 seconds and stays for long: nothing before it is over", 0); tell(lent=2); wait(600); asked("then full view", 1); tell(lent=0)
++place(4); full.clear(); tell(lent=1); place(3); tell(lent=2); wait(200); tell(lent=1); wait(900); asked("the camera once more, before the way back: that comes first", 0); tell(lent=2); wait(600); asked("and full view after it", 1); tell(lent=0)
+ place(4); full.clear(); tell(lent=1); tell(lent=2); place(3); wait(600); asked("the same if the end is known first", 1); tell(lent=0)
+ place(3); full.clear(); tell(lent=1); wait(100); tell(lent=2); wait(700); asked("on the home screen before the camera: it stays there", 0); tell(lent=0)
+-place(4); full.clear(); tell(lent=1); place(3); wait(1700); tell(lent=2); wait(700); asked("home was pressed during a call: it stays there", 0); tell(lent=0); full.clear(); commands.clear()
++place(4); full.clear(); tell(lent=1); wait(2700); place(3); wait(1700); tell(lent=2); wait(700); asked("home was pressed during a call: it stays there", 0); tell(lent=0); full.clear(); commands.clear()
+ place(2); did("closing the tile ends it", (2, 0)); tell(live=0, pictureHeight=0)
+ place(3); wait(600); asked("the next opening leads to full view again", 1); did("with CarPlay", (2, 1))
+ place(4); tell(live=2, pictureHeight=480, size=1); look("live, small"); check("a small picture says how it gets large", part("small").isVisible())
+@@ -186,9 +188,11 @@ for live in (-1, -2, -3, -4): tell(car=2, live=live); wait(1100); look("all of i
+ tell(car=1, live=0); wait(1100); commands.clear(); full.clear()
+ tell(car=2); wait(700); tell(live=1); check("while CarPlay opens it is not there", not shown("dimPart")); tell(live=2, pictureHeight=856); check("nor over the picture", not shown("dimPart"))
+ tell(live=0, pictureHeight=0, car=1); wait(1200); place(3); commands.clear(); full.clear()
+-tell(car=2); wait(600); did("the iPhone comes: CarPlay by itself", (2, 1)); asked("in the tile, if that was open for long", 0)
+-place(2); commands.clear(); tell(car=1); place(3); wait(600); did("opened without an iPhone: asked for all the same, it costs nothing", (2, 1)); asked("it stays on the home screen", 0)
+-look("tile, no iPhone"); tell(car=2); wait(600); asked("until the iPhone is there", 1)
++wait(1700); asked("home, and no iPhone: it stays there", 0); tell(car=2); wait(600); did("the iPhone comes: CarPlay by itself", (2, 1)); asked("in full view, however long the tile was open", 1)
++wait(1500); asked("the unit has not followed: it is asked once more", 1); wait(1500); asked("and a third time", 1); wait(1700); asked("not for ever", 0); look("tile, not followed")
++place(2); commands.clear(); tell(car=1); place(3); wait(600); did("opened without an iPhone: asked for all the same, it costs nothing", (2, 1)); asked("full view without one too", 1); look("tile, no iPhone")
++place(4); wait(1700); asked("the unit follows: that is all", 0); tell(car=2); wait(1700); asked("nor is it asked for in full view", 0); place(3); wait(1700); asked("home: it stays there", 0)
++tell(car=1); tell(lent=1); tell(car=2); wait(1700); asked("the iPhone comes while the camera is on: that comes first", 0); tell(lent=2); wait(600); asked("then full view", 1); tell(lent=0); place(6); place(3); wait(600); asked("back from the radio: it stays there", 0)
+ commands.clear(); place(2); commands.clear(); place(3); place(2); wait(700); asked("closed at once: no full view", 0); did("and no CarPlay", (2, 0))
+ place(4); tell(car=1, size=0); wait(1700); look("size left alone"); commands.clear(); tap("again"); did("after a bad start the size is set by a tap", (1, 1))
+ for car, why in ((-1, "out of reach"), (-2, "not known yet"), (-3, "Another CarPlay app"), (0, "Looking for")):
+@@ -199,7 +203,7 @@ place(4); tell(car=-2, sum=0xD9E75D0D - (1 << 32)); look("unknown"); check("an u
+ # an IHU 3.0 at its first start: the picture is under the page and only in full view, and the map for the driver display is not asked about
+ clear = lambda: part("box").property("color").alpha() == 0
+ place(2); tell(car=0, live=0, size=0, pictureHeight=0, dim=0, dimRate=0, dimChip=0, route=0); root.setProperty("answered", False); wait(1200); commands.clear(); full.clear()
+-place(3); wait(600); commands.clear(); tell(under=1); tell(car=1, size=2); wait(700); look("3.0, tile, no iPhone"); check("a 3.0: no question, no map, no button", says() == "Connect the iPhone." and not shown("ask") and not button(), (says(), button())); check("but the way to the two fingers", shown("toDim") and part("toDim").property("label") == "Map and two fingers"); asked("and nothing leads anywhere by itself", 0)
++place(3); wait(600); commands.clear(); tell(under=1); tell(car=1, size=2); wait(700); look("3.0, tile, no iPhone"); check("a 3.0: no question, no map, no button", says() == "Connect the iPhone." and not shown("ask") and not button(), (says(), button())); check("but the way to the two fingers", shown("toDim") and part("toDim").property("label") == "Map and two fingers"); full.clear()
+ tell(car=2); wait(700); asked("the iPhone comes: full view by itself", 1); did("and CarPlay, without a question", (2, 1)); place(4); check("no question in full view", not shown("ask"))
+ tell(live=1); wait(1100); look("3.0, asking"); check("it says so, on a page that is not see-through", says() == "Opening CarPlay." and not clear(), says())
+ tell(live=2, pictureHeight=856); look("3.0, live"); check("the page lets the picture through, with nothing over it", clear() and not says() and not button() and not shown("small") and not shown("dimPart") and not shown("pinchPart")); tap("touch"); did("a finger on it is told", (3, 1))
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 04d00d75065cd73b8a3648ef6f8cb52d9abb82d2 Mon Sep 17 00:00:00 2001
+From: ppftt <9016188+ppftt@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 22:12:38 +0100
+Subject: [PATCH 2/2] 0.6.17-mapback, a test version: full view each time, and
+ the map comes back
+
+The core has two fixes by alew3 for the way back to full view, and the map on the driver display is tried again by itself after it has gone.
+Not run in a car.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ NOTICE.txt   | 3 +++
+ README.md    | 4 ++--
+ app.conf     | 4 ++--
+ carplay-core | 2 +-
+ qml/main.qml | 2 +-
+ 5 files changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/NOTICE.txt b/NOTICE.txt
+index cabe38e..aaaf0bc 100644
+--- a/NOTICE.txt
++++ b/NOTICE.txt
+@@ -1,5 +1,8 @@
+ CarPlay Full | Personal, noncommercial project
+ A changed copy of Lysview (https://github.com/Lystic317/lysviewv2.0), cut down to CarPlay in full view. Changed by nis057489 in December 2026.
++
++This is a test version, 0.6.17-mapback, changed by ppftt on 30 December 2026: the way back to full view, by alew3 (qml/main.qml,
++carplay-core/core/carplay.c), and the return of the map on the driver display (carplay-core/core/map.c). It is not a release of nis057489.
+ Experimental. Not affiliated with Volvo or Apple.
+ 
+ Copyright (C) 2026 Zephyre195
+diff --git a/README.md b/README.md
+index 2848271..22251ff 100644
+--- a/README.md
++++ b/README.md
+@@ -143,8 +143,8 @@ The first start asks whether you want it, and says what else to do. To turn it o
+    Start no route in the car's own navigation: only one can guide, so that ends the iPhone's route.
+ 4. Connect the iPhone.
+ 
+-The iPhone's own map is there whatever is open in CarPlay, and the choice is kept. If CarPlay falls behind beside it, the map goes away until
+-the iPhone connects again. To turn it off, unplug the iPhone and choose **Off**. There is no map with the car's CarPlay program `0F5D5C05`.
++The iPhone's own map is there whatever is open in CarPlay, and the choice is kept. If CarPlay falls behind beside it, the map goes away and
++is tried again by itself after 10 seconds, three times at most. To turn it off, unplug the iPhone and choose **Off**. There is no map with the car's CarPlay program `0F5D5C05`.
+ 
+ Good to know:
+ 
+diff --git a/app.conf b/app.conf
+index 66ee368..bb56138 100644
+--- a/app.conf
++++ b/app.conf
+@@ -4,8 +4,8 @@ PartNumber      = 22775293CP     ; its own: CARPLAYF on the keys of a phone
+ ApplicationName = CarPlay Full
+ Category        = 3              ; other
+ ViewProcess     = CarPlayFull.exe
+-Version         = 36             ; the number units compare: raise it for every release
+-VersionName     = 0.6.17         ; the version shown to people
++Version         = 37             ; the number units compare: raise it for every release
++VersionName     = 0.6.17-mapback ; the version shown to people
+ MemoryKB        = 65536
+ AudioPriority   = 1              ; other. With 0 (media) the car gives the app its sound when it is opened, and the radio goes silent
+ MaximizedTile   = 1
+diff --git a/carplay-core b/carplay-core
+index 4a2a447..7d29319 160000
+--- a/carplay-core
++++ b/carplay-core
+@@ -1 +1 @@
+-Subproject commit 4a2a4472beaddcebf965c904a5e8ebe85936e5bf
++Subproject commit 7d29319570db95bc83352abfb12d50ccd1b4bda2
+diff --git a/qml/main.qml b/qml/main.qml
+index 46cb93e..88b450c 100644
+--- a/qml/main.qml
++++ b/qml/main.qml
+@@ -127,7 +127,7 @@ Item {
+ 
+     // The iPhone learns of the map when it connects, so it is chosen while CarPlay is not on the screen.
+     property string dimSays: {
+-        if (dim === -5) return "It was turned off, as CarPlay fell behind. It is tried again when the iPhone connects."
++        if (dim === -5) return "It was turned off, as CarPlay fell behind. It is tried again by itself a few times, and when the iPhone connects."
+         if (dim === -4) return "No decoder could be had for it."
+         if (dim === -3) return "This car has another CarPlay program. There is no map for it yet."
+         if (dim === -2) return "The car's CarPlay program is out of reach."
+-- 
+2.54.0 (Apple Git-157)
+
