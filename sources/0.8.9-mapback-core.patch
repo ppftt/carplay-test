@@ -1,0 +1,1014 @@
+From fa03da829d10b9ccb21a7661d6fc04c5590595e7 Mon Sep 17 00:00:00 2001
+From: ppftt <9016188+ppftt@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 16:54:49 +0100
+Subject: [PATCH 1/4] The map on the driver display comes back by itself, and
+ stays when the radio link is disturbed
+
+What made the map go is over soon, mostly: it is tried again after 10 seconds, then after 30, and then every 90 for as long as the iPhone is
+connected. Before, it was gone until the iPhone connected anew. The iPhone is not asked for the map while the camera, a call or a message has the
+screen. A whole picture of the middle screen, or CarPlay's end, just after it was asked is no harm done for good any more: without a cable that
+may have been the radio link.
+
+Without a cable CarPlay's pictures stop for a moment when the link is disturbed, and then those that were kept come at once. They waited for the
+decoder, which was taken for a middle screen that is too slow. Now it has up to three seconds to be done with them. A pause alone is no gap: more
+than 60 a second have to come after it.
+
+The story mapburst is danlovegrove's, from pull request 22 of CarPlay Core. If the iPhone ends the map's stream by itself, this does not bring it
+back. Nothing in inside.c, which runs in DiPO.exe, has changed. Not run in a car.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ core/carplay_core.h  |   2 +-
+ core/map.c           | 127 ++++++++++++++++++++++++++++++-------
+ core/ring.c          |   1 +
+ core/ring.h          |   1 +
+ docs/how-it-works.md |  17 ++++-
+ tests/test_unit.py   | 145 ++++++++++++++++++++++++++++++++++++++++++-
+ 6 files changed, 262 insertions(+), 31 deletions(-)
+
+diff --git a/core/carplay_core.h b/core/carplay_core.h
+index 3997f01..f92371f 100644
+--- a/core/carplay_core.h
++++ b/core/carplay_core.h
+@@ -97,7 +97,7 @@ void carplay_fingers(int fingers);                     /* 2 or 1. Remembered for
+  * stutter, freeze or stop CarPlay, and the unit may restart. It is there from the iPhone's next connection on, in the place of the car's own map,
+  * which the driver has to have on show there. The middle screen comes first: when it falls behind, the map is turned off by itself. ---- */
+ enum {
+-  DIM_TOO_SLOW = -5,                                   /* the middle screen fell behind: off until the iPhone's next connection */
++  DIM_TOO_SLOW = -5,                                   /* the middle screen fell behind: off for a while, and tried again */
+   DIM_NO_DECODER,
+   DIM_OTHER,                                           /* this unit has another DiPO.exe or DipoClient.dll than those it was made for. Nothing was changed */
+   DIM_CLOSED,                                          /* DiPO.exe cannot be written */
+diff --git a/core/map.c b/core/map.c
+index 0f09a79..3be9441 100644
+--- a/core/map.c
++++ b/core/map.c
+@@ -1,7 +1,7 @@
+ /* map.c - the iPhone's own map for the driver display (DIM): has inside.c put into the unit's DiPO.exe (into.c), takes from there what the iPhone sends for a
+  * second screen, and gives it to a decoder of its own (map_video.c). display.c draws what comes out. See inside.c for how the iPhone is asked.
+  * From Lysview 2.0 by Zephyre195. Changed for this core: 60 pictures a second can be asked for, the middle screen keeps its own 60, and the map is
+- * turned off when the middle screen falls behind beside it (dim_watch).
++ * turned off when the middle screen falls behind beside it (dim_watch), for a while: see come_back().
+  *
+  * Everything runs on carplay.c's thread and is in memory only: when the unit restarts, it is as it was. The code stays in DiPO.exe when
+  * the app ends, as the iPhone is connected with it; the next start finds it there. If the iPhone cannot connect with it three times, or the unit went
+@@ -9,6 +9,7 @@
+ #include "car.h"
+ #include "h264.h"
+ #include "inside.h"
++#include "ring.h"
+ 
+ volatile int dim_state, dim_rate;                      /* DIM_..., and what was chosen last */
+ /* What the page asks for, one word each: the map is wanted; that was said anew; what it looks like was. give_up() takes `on` back */
+@@ -29,13 +30,14 @@ enum { LOOK_STEPS = 1, LOOK_ALL };                     /* looks_new: only the zo
+  *   FLOWS     pictures come and are decoded -> FIRST, with new settings; -> BROKEN
+  *   BROKEN    one is missing: a whole one has to be asked for -> ASKED
+  *   ASKED     that has been done -> FLOWS, when it comes; once more after a while; -> OVER, if it does not come or does harm
+- *   OVER      none will come before the iPhone's next connection
++ *   OVER      none will come by itself -> BEGUN, when it is tried again (come_back) or the iPhone connects anew
+  *   all -> NONE, when the stream ends or the cable is pulled; -> BEGUN, when a new one comes.
+- * `aside.state`: how far the map makes way for the middle screen: NOT; UNDRAWN: the car's own is shown again; UNDECODED: nor is it decoded any more, which is not to be
+- * undone before the iPhone connects anew. */
++ * `aside.state`: how far the map makes way for the middle screen: NOT; UNDRAWN: the car's own is shown again; UNDECODED: nor is it decoded any more. come_back() undoes both.
++ * `gap.state`: what comes of the middle screen after a moment without any: NO_GAP, AFTER_GAP, PILED. See after_gap(). */
+ enum { IDLE, FOLLOWED, UNSEEN };
+ enum { NONE, BEGUN, FIRST, FLOWS, BROKEN, ASKED, OVER };
+ enum { ASIDE_NOT, UNDRAWN, UNDECODED };
++enum { NO_GAP, AFTER_GAP, PILED };
+ static int part, stream;
+ static struct { int state, strikes; u32 live_since, full_since; } aside;      /* strikes: bad times in a row; since when CarPlay is live, and its pictures wait */
+ static u32 asked_rate(void) { u32 most = dipo_at->kind->way->map_fps; return most ? most : (u32)dim_rate; }      /* where the unit can do so many only, whatever is chosen counts as "on" */
+@@ -96,7 +98,8 @@ static void say_end(void)
+ static u8 *record;
+ static u32 at, frames, ring_at, began_at;              /* ring_at: the ring in DiPO.exe, which stays where it is while a stream runs */
+ static h264_sps shape;                                 /* what the decoder is open for; width 0: it is not */
+-static struct { int tries, all, harm, live; u32 at, keys; } ask;      /* since the last answer; since the stream began; harm: it has done some before; carplay_live at the last round; when; carplay_keys() then */
++static struct { int tries, most, all, harm, show, live; u32 at, keys; } ask;      /* since the last answer, and how often at most; since the stream began; harm: it has done some before; show: it is to be told to show the map too; carplay_live at the last round; when; carplay_keys() then */
++static struct { int times, unheard, doubts; u32 since; } again;      /* come_back(): how often it was tried again; how often in a row no whole picture came; how often asking seemed to do harm during this connection; since when there is no map, or what made it go was seen last */
+ enum { MOST_ASKS = 3, MOST_ASKS_ALL = 10, ASK_EVERY = 2000, ANSWER_MS = 1500, CONNECTS_MS = 1000 };      /* ANSWER: a picture of the middle screen that comes within that is no answer to it. CONNECTS: not asked while anything still connects */
+ 
+ static void stream_to(int next)
+@@ -109,7 +112,7 @@ static void stream_ends(void) { decoder_end(); stream_to(NONE); }
+ 
+ /* An iPhone sends one whole picture of the map by itself, the first, so no picture may be left out: they wait in the ring. If that one is gone, it is
+  * asked for another (key_wanted in inside.c). Lysview 2.0 asked in a way that gave one of the middle screen instead, 965 times in a car, and CarPlay's
+- * picture ended with that. So it is asked a few times only, and never again once it answers with the middle screen or CarPlay ends. */
++ * picture ended with that. So it is asked a few times only, and hardly again once it answers with the middle screen or CarPlay ends: see harm(). */
+ static void broken(const char *why)
+ {
+   if (stream == BROKEN || stream == ASKED || stream == OVER) return;
+@@ -118,27 +121,34 @@ static void broken(const char *why)
+ }
+ static void asked_enough(const char *why)
+ {
+-  LOGE("[map] %s: no map before the iPhone's next connection", why);
++  LOGE("[map] %s: no map %s", why, ask.harm ? "before the iPhone's next connection" : "for now");
++  again.since = GetTickCount();
+   stream_to(OVER);
+ }
++/* It seemed to do harm. Without a cable CarPlay's picture also ends, or begins with a whole one, by itself, when the radio link is disturbed: see come_back() */
++static void harm(const char *why) { ask.harm = 1; again.doubts++; asked_enough(why); }
+ static void ask_for_key(u32 now, int session)
+ {
+   static const u32 yes = 1;
+   int live = carplay_live, ended = ask.live == LIVE_YES && live != LIVE_YES;
+   ask.live = live;
+   if (stream != BROKEN && stream != ASKED) return;
++  /* Not while the camera, a call or a message has the screen: the iPhone may give no answer then, and CarPlay's picture begins with a whole one after it, which is
++   * no answer either. What was asked just before that is asked again */
++  if (carplay_lent) { if (stream == ASKED) { ask.tries = 0; stream_to(BROKEN); } return; }
+   if (session != COMING && session != STARTED) return;            /* the cable was pulled: that ends CarPlay too, and says nothing about the asking */
+   if (stream == ASKED) {
+-    if (ended) { ask.harm = 1; asked_enough("CarPlay's picture ended after it was asked for"); return; }
+-    if (now - ask.at >= ANSWER_MS && live == LIVE_YES && carplay_keys() != ask.keys) { ask.harm = 1; asked_enough("the iPhone sent a picture of the middle screen instead"); return; }
++    if (ended) { harm("CarPlay's picture ended after it was asked for"); return; }
++    if (now - ask.at >= ANSWER_MS && live == LIVE_YES && carplay_keys() != ask.keys) { harm("the iPhone sent a picture of the middle screen instead"); return; }
+     if (now - ask.at < ASK_EVERY) return;
+   }
+-  if (ask.harm || ask.tries >= MOST_ASKS || ask.all >= MOST_ASKS_ALL) { asked_enough(ask.harm ? "asking did harm before" : "no whole picture came"); return; }
++  if (ask.harm || ask.tries >= ask.most || ask.all >= MOST_ASKS_ALL) { asked_enough(ask.harm ? "asking did harm before" : "no whole picture came"); return; }
+   if (session != STARTED || live == LIVE_ASKED || now - began_at < CONNECTS_MS) return;
+   ask.keys = carplay_keys(); ask.at = now; ask.tries++; ask.all++;
+   map_asking(1); stream_to(ASKED);
+   LOG("[map] the iPhone is asked for a whole picture, time %d", ask.tries);
+-  if (!dipo_poke(AT(key_wanted), &yes, 4)) asked_enough("it cannot be asked");
++  if ((ask.show && !dipo_poke(AT(show_wanted), &yes, 4)) || !dipo_poke(AT(key_wanted), &yes, 4)) { asked_enough("it cannot be asked"); return; }
++  ask.show = 0;
+ }
+ 
+ enum { BLOCK = 16, WIDEST = 1280, HIGHEST = 1024 };    /* what H.264 counts in; the most that the decoder takes, as in h264/decoder.h */
+@@ -190,19 +200,19 @@ static int from_ring(u32 from, u8 *to, u32 n)
+   return ring_at && dipo_peek(ring_at + k, to, first) && (first == n || dipo_peek(ring_at, to + first, n - first));
+ }
+ 
+-static void begin(u32 now)                             /* a stream that runs already, or a new one */
++static void begin(u32 now, int from_here)              /* a stream that runs already, or a new one. from_here: what was not decoded of it is left out, though it may be there still */
+ {
+   u32 n = 0, start = 0, put = 0;
+   if (!record && !(record = ihu_alloc(INSIDE_ROOM + 8))) return;
+-  shape.width = 0; frames = 0; ask.tries = ask.all = 0; began_at = now;
++  shape.width = 0; frames = 0; ask.tries = ask.all = ask.show = 0; ask.most = MOST_ASKS; began_at = now;
+   stream_to(BEGUN);
+   if (!dipo_peek(AT(ring), &ring_at, 4)) ring_at = 0;
+   if (!dipo_peek(AT(start), &start, 4) || !dipo_peek(AT(put), &put, 4)) return;
+   at = start;
+-  if (put - start <= INSIDE_RING) return;              /* all of it is there still */
++  if (put - start <= INSIDE_RING && !from_here) return;      /* all of it is there still */
+   at = put;
+   if (dipo_peek(AT(settings_bytes), &n, 4) && n && n <= INSIDE_SETTINGS && dipo_peek(AT(settings), record, n)) settings(record, n, now);
+-  broken("its first picture is gone");
++  broken(from_here ? "it goes on from here" : "its first picture is gone");
+ }
+ 
+ /* All that has come is read at once, and looked at here: each read of DiPO.exe's memory is a call into the system, however little is read */
+@@ -264,29 +274,93 @@ int map_gap(void) { enum { GAP_60 = 15, GAP_30 = 30 }; return asked_rate() > 30
+ /* The middle screen comes first */
+ static void step_aside(const char *why)
+ {
+-  aside.strikes = 0;
++  aside.strikes = 0; again.since = GetTickCount();
+   if (aside.state == ASIDE_NOT) { aside.state = UNDRAWN; LOGE("[map] the middle screen falls behind beside it (%s): not drawn any more", why); display_show(0); }
+   else { aside.state = UNDECODED; LOGE("[map] and still does (%s): not decoded any more either", why); decoder_end(); stream_to(OVER); }
+ }
+ static int beside(void) { return stream != NONE && aside.state != UNDECODED; }      /* the map takes something from the middle screen */
++/* Without a cable CarPlay's pictures stop for a moment when the radio link is disturbed, and those that were kept come at once. They wait for the decoder then, but it is not too
++ * slow: it gets three seconds to be done with them, as at the beginning and after the camera.
++ *   NO_GAP     pictures come -> AFTER_GAP, with the first one after GAP_MS without any
++ *   AFTER_GAP  it may be a pause only, as the iPhone sends nothing while nothing moves -> PILED, when more come than RATE a second; -> NO_GAP, after a second
++ *   PILED      the map stays, though they wait -> NO_GAP, when the decoder is done with them, or cannot be: after PILE_MS, or when a quarter of the ring is full of them, as it is
++ *              not emptied then (ring_read). If it was not done with them in time, the next ten seconds have no such grace */
++static struct { int state, ms; u32 came, seen, first, before, late_at; } gap;      /* ms: how long nothing came; when the last one did, and how many so far; the first one after the gap, and how many had come before it; when PILED did not help */
++enum { MANY_WAIT = 10 };                               /* pictures, a sixth of a second: the decoder needs up to a tenth for the first one (VIDEO_SLOTS) */
++static int after_gap(u32 now)
++{
++  enum { GAP_MS = 300, LOOK_MS = 1000, RATE = 60, PILE_MS = 3000, SETTLED_MS = 500, AGAIN_MS = 10000, MOST_FULL = 25 };
++  u32 before = gap.seen;
++  int nothing = (int)(ring_came - gap.came), first = !gap.came;
++  gap.came = ring_came; gap.seen = ring_count.pictures;
++  if (nothing >= GAP_MS && !first && gap.state != PILED) { gap.state = AFTER_GAP; gap.ms = nothing; gap.first = ring_came; gap.before = before; }
++  if (gap.seen < before) gap.state = NO_GAP;           /* the picture has ended, and they are counted from the beginning */
++  if (gap.state == NO_GAP) return 0;
++  u32 n = gap.seen - gap.before;
++  int ms = (int)(now - gap.first);
++  if (gap.state == AFTER_GAP) {
++    if (ms >= LOOK_MS) { gap.state = NO_GAP; return 0; }
++    if (n <= MANY_WAIT + (u32)ms * RATE / 1000 || (gap.late_at && now - gap.late_at <= AGAIN_MS)) return 0;
++    if (beside()) LOG("[map] %u pictures of the middle screen came at once after %d ms without any: the map stays", n, gap.ms);
++    gap.state = PILED;
++  }
++  int waits = carplay_waits() > MANY_WAIT;
++  if (ms < PILE_MS && ring_full() < MOST_FULL && (ms < SETTLED_MS || waits)) return 1;
++  if (waits) gap.late_at = now | 1;
++  gap.state = NO_GAP;
++  return 0;
++}
+ /* at once: pictures of the middle screen wait for their decoder, which loses them, and with them the stream, when it has no room for more. Not at the beginning,
+  * as they wait there until the decoder is open, nor while the car has the screen and for three seconds after that (carplay_lent 2): then a second's pictures come
+- * at once. In an XC60 of 2019 with a 3.2 the map was taken away 0.12 s after the first of them, in two of three returns from the camera.
+- * 10 are a sixth of a second: the decoder needs up to a tenth for the first one (VIDEO_SLOTS) */
++ * at once. In an XC60 of 2019 with a 3.2 the map was taken away 0.12 s after the first of them, in two of three returns from the camera */
+ static void look_at_middle(u32 now)
+ {
+-  enum { BEGINS_MS = 3000, MANY_WAIT = 10, LONG_MS = 100, LONGER_MS = 300 };      /* LONGER: once it is not drawn any more, which is to help first */
++  enum { BEGINS_MS = 3000, LONG_MS = 100, LONGER_MS = 300 };      /* LONGER: once it is not drawn any more, which is to help first */
++  int piled = after_gap(now);
+   if (carplay_live != LIVE_YES || carplay_lent) { aside.live_since = aside.full_since = 0; return; }
+   if (!aside.live_since) aside.live_since = now | 1;
+-  if (!beside() || now - aside.live_since < BEGINS_MS || carplay_waits() <= MANY_WAIT) { aside.full_since = 0; return; }
++  if (!beside() || now - aside.live_since < BEGINS_MS || piled || carplay_waits() <= MANY_WAIT) { aside.full_since = 0; return; }
+   if (!aside.full_since) aside.full_since = now | 1;
+   if ((int)(now - aside.full_since) >= (aside.state == UNDRAWN ? LONGER_MS : LONG_MS)) { aside.full_since = 0; step_aside("its pictures wait"); }
+ }
++/* What made the map go may be over long before the iPhone connects anew: the middle screen was behind for a moment, or the iPhone gave no whole picture while it was
++ * busy. So the map is tried again, after 10 seconds without that, then after 30, and then every 90, for as long as the iPhone is connected: with a radio link that is disturbed
++ * it happens again and again. UNDRAWN: it is only drawn again. OVER: the iPhone is asked for a whole picture, and told to show the map, as at its beginning: from the
++ * fourth time on once each time, and not for ever if it never answers. Five minutes without any of that, and all counts anew.
++ * If asking seemed to do harm, it is tried again after 90 seconds, twice; if the unit went down while it was asked, never */
++static int barred(void)
++{
++  enum { MOST_DOUBTS = 3, MOST_UNHEARD = 20 };
++  return (ask.harm && (!again.doubts || again.doubts >= MOST_DOUBTS)) || again.unheard >= MOST_UNHEARD;
++}
++static void come_back(u32 now)
++{
++  enum { RETURN_MS = 10000, LATE_MS = 90000, WELL_MS = 300000 };
++  int wait = RETURN_MS, all = ask.all, away = (int)(now - again.since);      /* below 0: again.since was read a moment after `now` */
++  if (stream == FLOWS) again.unheard = 0;
++  if (aside.state == ASIDE_NOT && stream != OVER) {
++    if ((again.times || ask.all) && away > WELL_MS && (int)(now - ask.at) > WELL_MS) again.times = ask.all = again.doubts = 0;
++    return;
++  }
++  if (stream == NONE || carplay_lent) { again.since = now; return; }
++  for (int i = 0; i < again.times && wait < LATE_MS; i++) wait *= 3;
++  if (ask.harm) wait = LATE_MS;
++  if (away < wait || (stream == OVER && barred())) return;
++  again.times++; again.since = now; aside.state = ASIDE_NOT; aside.strikes = 0;
++  LOG("[map] it is tried again, time %d", again.times);
++  if (stream != OVER) return;
++  again.unheard++; ask.harm = 0;
++  decoder_end(); begin(now, 1);
++  ask.all = wait >= LATE_MS ? 0 : all;                 /* the same stream */
++  if (wait >= LATE_MS) ask.most = 1;
++  ask.show = 1;                                        /* in one go with the question, and so only when that may be asked: on a 3.2 nobody tells the code in DiPO.exe that the session is over */
++}
+ /* and every five seconds, how it does on the whole: two bad times in a row are one too many. Bad: fewer than 85 of 100 are decoded, or fewer than 20 are drawn though 30 come */
+ void dim_watch(u32 came, u32 decoded, u32 drawn)
+ {
+   enum { SOME = 10, DECODED = 85, MANY = 30, LEAST_DRAWN = 20, STRIKES = 2 };
+   int bad = (came >= SOME && decoded * 100 < came * DECODED) || (came >= MANY && drawn < LEAST_DRAWN);
++  if (on && bad && aside.state != ASIDE_NOT) again.since = GetTickCount();
+   if (!on || !beside() || !bad) { aside.strikes = 0; return; }
+   LOG("[map] the middle screen does badly beside it: a second, %u came, %u decoded, %u drawn", came, decoded, drawn);
+   if (++aside.strikes == STRIKES) step_aside("on the whole");
+@@ -318,6 +392,7 @@ static void phone_look(u32 now, int there_now)
+     phone.state = AWAY;
+     gone = is.came;
+     dipo_poke(AT(key_wanted), &no, 4);                 /* the session that it would be asked with is gone */
++    dipo_poke(AT(show_wanted), &no, 4);
+     stream_ends();
+   } else if (there_now && phone.state == AWAY) { phone.state = CAME; phone.since = now; }
+   else if (phone.state == CAME && now - phone.since > STAYS_MS) { phone.state = STAYS; phone.tries = 0; map_trying(0); }
+@@ -359,7 +434,7 @@ static int follow(u32 now)                             /* IDLE -> FOLLOWED. 0: n
+   into_ready(now);
+   if (!dipo_peek(AT(infos), &is, sizeof is) || !tell(1)) { map_gone(); return 0; }
+   was = is; since = now; gone = 0; part = FOLLOWED;
+-  if (sent()) begin(now); else told = 0;               /* sent: turned on again, or the app was started anew meanwhile */
++  if (sent()) begin(now, 0); else told = 0;               /* sent: turned on again, or the app was started anew meanwhile */
+   return 1;
+ }
+ 
+@@ -388,7 +463,10 @@ static void look(u32 now)                              /* FOLLOWED, ten times a
+     LOG("[map] told %u times, connected %u, asked for streams %u, for the map %u; the stream has come %u, ended %u; port %u, kind of key %u, bad %u, error %x", is.infos, is.sessions, is.setups, is.asked, is.came, is.ended, is.port, is.sealed, is.bad, is.error);
+   if (is.infos != was.infos) { told = (u32)dim_rate; since = now; phone_asks(now); }
+   if (phone.tries > MOST_TRIES) { was = is; tell(0); give_up(DIM_GIVEN_UP); return; }
+-  if (is.came != was.came) { decoder_end(); begin(now); aside.state = ASIDE_NOT; aside.strikes = 0; }
++  if (is.came != was.came) {
++    decoder_end(); begin(now, 0); aside.state = ASIDE_NOT; aside.strikes = again.times = again.unheard = 0;
++    if (again.doubts) ask.harm = again.doubts = 0;
++  }
+   if (!sent()) stream_ends();
+   was = is;
+   if (stream == FLOWS && !map_failed && aside.state == ASIDE_NOT && phone.state != AWAY) phone.tries = 0;      /* it connects with the map: that a wireless adapter keeps losing it is no reason to turn the map off for good */
+@@ -403,7 +481,7 @@ void map_beat(u32 now, int session)                    /* session: COMING, START
+ {
+   static u32 looked;
+   if (changed) {
+-    changed = 0; phone.tries = 0; aside.strikes = 0;
++    changed = 0; phone.tries = 0; aside.strikes = again.times = again.unheard = 0;
+     if (aside.state == UNDRAWN) aside.state = ASIDE_NOT;
+     if (there) tell((u32)on);
+     if (!on) dim_state = DIM_OFF;
+@@ -422,6 +500,7 @@ void map_beat(u32 now, int session)                    /* session: COMING, START
+   if (now - looked >= LOOK_MS) { looked = now; look(now); }
+   if (part != FOLLOWED) return;
+   look_at_middle(now);
++  come_back(now);
+   if (beside() && now - taken >= TAKE_MS) { taken = now; take(now); }
+   ask_for_key(now, session);
+ }
+@@ -431,7 +510,7 @@ void dim_map(int rate)
+ {
+   if (rate) dim_rate = rate > 30 ? 60 : 30;
+   on = rate != 0; map_mark(rate ? dim_rate : 0); changed = 1;
+-  ask.harm = 0; keep_mark(L"key-bad", 0);             /* chosen anew: it may be tried again */
++  ask.harm = again.doubts = 0; keep_mark(L"key-bad", 0);      /* chosen anew: it may be tried again */
+ }
+ void dim_way(int chip) { dim_chip = chip != 0; keep_mark(L"map-chip", dim_chip); }      /* from the next connection on: another decoder would need a whole picture */
+ void map_was_on(int rate) { ask.harm = has_mark(L"key-bad"); dim_rate = rate; dim_state = DIM_WAITS; on = 1; changed = 1; }
+diff --git a/core/ring.c b/core/ring.c
+index 4d14c5b..1d02a4d 100644
+--- a/core/ring.c
++++ b/core/ring.c
+@@ -27,6 +27,7 @@ static u32 time_left(const void *eight)                /* most likely nanosecond
+   return v[1] || v[0] / NS > MOST_MS ? 0 : v[0] / NS;
+ }
+ u32 ring_came;                                       /* when the last picture did */
++int ring_full(void) { return (int)(was_behind / (RING / 100)); }
+ static h264_sps stream_is;
+ 
+ /* ---- the unit's player: its decoder is set up for 748 x 480. See guard() ---- */
+diff --git a/core/ring.h b/core/ring.h
+index 62ef8c7..f01b5b0 100644
+--- a/core/ring.h
++++ b/core/ring.h
+@@ -14,3 +14,4 @@ extern struct ring_counts { u32 pictures, bytes, keys, most, freed, hidden; } ri
+ extern int ring_need_key;                              /* 1: nothing is given to the decoder before the stream's settings have come */
+ extern int ring_lost;                                  /* a piece is missing: the stream has to begin anew */
+ extern u32 ring_came;                                  /* when the last picture did */
++int ring_full(void);                                   /* how much of it has not been read yet, in percent */
+diff --git a/docs/how-it-works.md b/docs/how-it-works.md
+index aa1e8f3..cf19283 100644
+--- a/docs/how-it-works.md
++++ b/docs/how-it-works.md
+@@ -262,8 +262,19 @@ the changes below it has run in an XC40 too.
+ **No picture may be left out.** The iPhone sends one whole picture by itself, the first. If it is gone, as when the app is opened while the iPhone is
+ connected, `ask_for_key()` in `map.c` asks for another with `forceKeyFrame`. The screen's `uuid` has to be in `params`: beside the type, as
+ Lysview 2.0 has it, the iPhone sends one of the middle screen, and CarPlay ended with that in a car
+-([reported here](https://github.com/Zephyre195/lysviewv2.0/issues/1)). It is asked three times at most, and never again if the middle screen's comes
+-or CarPlay ends. In a car the picture came 0.1 seconds after it was asked for.
++([reported here](https://github.com/Zephyre195/lysviewv2.0/issues/1)). It is asked three times at most, and not while the camera, a call or a message
++has the screen. If the middle screen's comes or CarPlay ends, that may have been the asking or a disturbed radio link: it is asked once more after 90 seconds, and after
++the third time not before the iPhone's next connection. In a car the picture came 0.1 seconds after it was asked for.
++
++**It comes back.** Two things make the map go while the iPhone stays connected: the middle screen fell behind (`step_aside()`), or no whole picture came. Both can be
++over soon, so `come_back()` tries again after 10 seconds without them, then after 30, and then every 90 for as long as the iPhone is connected. After five good minutes it
++counts anew. If it was still decoded it is only drawn again. Else the iPhone is asked for a whole picture and told `showUI` once more, as at the beginning, both in one go.
++LIVI (f-io) and SensusCarPlay (klusekP) wake the map with the same two commands. An iPhone that does not answer 20 times in a row is left alone.
++
++**A gap in the radio link.** Without a cable CarPlay's pictures stop for a moment when the link is disturbed, and then those that were kept come at once. They wait for the
++decoder then, which looks like a middle screen that is too slow. So if more than 60 a second come after 0.3 seconds without any, the map has up to three seconds in which it
++does not go for that (`after_gap()`). A pause alone does not count, as nothing comes while nothing moves. If the iPhone ends the map's stream itself, only a new one from it
++helps. In the emulator only so far.
+ 
+ **Only one route.** `carplay_route` says who guides one: the iPhone or the car's own navigation. The one that starts ends the other's: DiPO.exe
+ tells the iPhone (`notifyRouteGuideStatus`). So the driver display has to show the car's map, without a route in it. For that the car has a setting: **Settings**, **My Car**, **Displays**,
+@@ -281,7 +292,7 @@ on. That has not been seen in a car yet.
+ 
+ **The middle screen comes first.** It is still asked for at 60 a second (Lysview goes down to 30), and the map's threads are less urgent than all of
+ its own. When ten of its pictures wait for the decoder for a tenth of a second, or two times five seconds in a row are bad (`dim_watch`), the map is not
+-drawn any more. If that does not help, it is not decoded either, until the iPhone's next connection.
++drawn any more. If that does not help, it is not decoded either. `come_back()` undoes both.
+ 
+ The log says every five seconds how many pictures of the map came and were drawn, and what that took (`[map] a second: ...`). When its connection ends, it says
+ how and when (`[map] its connection ended at ...`): the iPhone has closed it, the network has an error (10054: it was broken off; 10053: given up; 10050 to 10052:
+diff --git a/tests/test_unit.py b/tests/test_unit.py
+index e2dfe24..34b8117 100644
+--- a/tests/test_unit.py
++++ b/tests/test_unit.py
+@@ -23,7 +23,9 @@ STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale",
+ STORIES += [s + unit for s in ("freedgone", "pinch", "pinchpulled", "pinchuntied", "pinchlate", "pinchother", "together", "otherleft") for unit in ("", "_new", "_30")]
+ STORIES += ["secondword", "othernone_30"]
+ STORIES += ["burst"]
++STORIES += ["mapburst", "mapburst_new"]
+ STORIES += ["mapcamera", "mapcamera_new", "mapcamera_30"]
++STORIES += [s + unit for s in ("mapasksnot", "mapreturns", "mapsilent", "mapagain", "mapdoubt", "mapyank", "mapwell") for unit in ("", "_new", "_30")] + ["mapgap", "mapgap_new", "mapidle", "mapidle_new"]
+ STORIES += ["unasked", "unaskedfirst", "unaskedquick", "unaskedtile", "unaskedopen", "unaskedlate", "unaskedbusy", "unaskedleft", "unaskedagain", "unaskedthere", "unaskedaway", "unaskedown", "unaskedshut", "unaskedshutold", "unaskedshutown", "unaskedloan", "unaskedmore", "unaskedend", "unaskedendlarge", "waitsasked", "waitsleft", "adapterfirst", "cableonly"]
+ STORIES += ["freed", "freed_30", "fewslots"]
+ STORIES += [s + "_30" for s in ("older", "map", "maplook", "maplooklive", "mapthreads", "mapother", "mapdown", "maptries", "mapflaps", "mapback", "mapwrong", "mapdeaf", "mapended", "mapbroken", "mapslow", "maptaken", "mapover", "mapforced", "mapnospare", "mapneeds", "mapneedsdrawn", "mapdriver", "plane", "small", "menu", "jam", "playerless", "lateend", "silent", "nothing", "gone", "stale", "other", "wrongplaces", "closed", "refused", "back", "busy", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again",
+@@ -554,6 +556,7 @@ QML = open(os.path.join(PKG, "qml", "main.qml"), "rb").read()
+ 
+ 
+ class Car:
++    held, rush, every = False, 0, 0                                               # a radio link that is disturbed: nothing comes, and then so many pictures at once. every: ms between two, to get through long waits quickly
+     SUM, PLACES = (0x08B3C81F if STORY == "older" else 0xD9E75D0D, [0xBBA60, 0xC9150, 0xC9154, 0xC915C, 0xC916C, 0xC9170, 0xC917D, 0xC9180, 0xC91B1]) if OLD else (0x0F5D5C05, [0xC2ACC, 0xD037C, 0xD0380, 0xD0388, 0xD0398, 0xD039C, 0xD03A9, 0xD03AC, 0xD03DD]) if NEW else (0x4971FD1F, [0xC2ADC, 0xD038C, 0xD0390, 0xD0398, 0xD03A8, 0xD03AC, 0xD03B9, 0xD03BC, 0xD03ED])
+     STATUS, AT_CLIENT, SESSION, ASK_KIND, AT_SCREEN, AT_INPUT, ASK, ASK_NOT, STREAM = PLACES
+     AT_TOLD, AT_SETTINGS, OTHER, RATE = (0x24, 0x34, 4, 60) if OLD else (0x2C, 0x3C, 6, 60)       # OTHER: "something else is on the screen", as the menu says it
+@@ -793,13 +796,14 @@ class Car:
+ 
+         def picture():
+             if not c.stream: return
++            if c.held: soon_done.append((now + 5, picture)); return
+             n = sent[0]; sent[0] += 1
+             if c.burst and n >= c.burst: return
+             whole = not n or c.whole or c.burst; c.whole = False
+             units = (settings(*c.size) if whole else []) + [(b"\x25" if whole else b"\x21") + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * ((n % 7 * 9 + 1 if n else 150) * c.heavy) + b"\7" * (n % 4)]
+             wait = c.write(struct.pack("<Q", 0), b"".join(struct.pack(">I", len(u)) + u for u in units))      # each with its length in front
+             if not wait: c.sent_at = now; c.sent.append(b"".join(b"\0\0\0\1" + u for u in units))
+-            soon_done.append((now + (wait or (2 if c.burst else 1.8 if n < c.kept else 1000 / (c.get(c.TOLD + 0x10) or 60))), picture))
++            rush = c.rush > 0; c.rush -= rush; soon_done.append((now + (wait or (2 if c.burst or rush else 1.8 if n < c.kept else c.every or 1000 / (c.get(c.TOLD + 0x10) or 60))), picture))
+         soon_done.append((now + 200, picture))
+ 
+     def stop():
+@@ -1307,7 +1311,7 @@ def start(before=lambda: None, arguments=""):
+     global gui, layout
+     os.makedirs(real("\\HDD7\\Qt"));
+     for old in ("SD2#APL#DiPO.exe", "programs.txt", "copy-0001.log"): put(HOME + "data\\out\\" + old, b"old")
+-    if STORY.startswith(("unasked", "waits")): put(HOME + "data\\adapter")      # an adapter has been in this car before
++    if STORY.startswith(("unasked", "waits", "mapburst")): put(HOME + "data\\adapter")      # an adapter has been in this car before
+     layout = (8, 320, 748, 576, 8, 499, 3)
+     cmd = alloc(256 + 2 * len(arguments)); wput(cmd, '0x00000004 %s "" "" 0:3:1:0:0x0a:2' % APP_ID + arguments)
+     Car.begin(); before()
+@@ -2625,6 +2629,125 @@ def mapdeaf():
+     check("the next connection has the map again", until(lambda: props["dim"] == 5, 6000), props)
+ 
+ 
++def after_camera(ms=3000):
++    """the reversing camera, until CarPlay has the screen again"""
++    Car.menu(0); advance(ms); Car.menu(Car.OTHER); until(lambda: props["lent"] == 2, 3000)
++
++
++def there_again(ms): return until(lambda: props["dim"] == 5 and Dim.on_ours(), ms)
++
++
++def mapasksnot():
++    """the iPhone is asked for a whole picture of the map only while CarPlay has the screen"""
++    map_on(30, pictures=60); advance(1200); live(); check("the map is there", there_again(3000), props); advance(1500)
++    Dim.answers = "nothing"; Car.menu(0); advance(600); lose(); advance(8000)
++    check("a picture of the map is lost while the camera is on: the iPhone is not asked before that is over", not asked_for(), asked_for())
++    Dim.answers = "map"; Car.menu(Car.OTHER); check("then it is, and the map comes back", there_again(8000) and len(asked_for()) == 1, (props, asked_for()))
++    advance(1500); Dim.answers = "nothing"; lose(); until(lambda: len(asked_for()) == 2, 4000); advance(100); after_camera(1500); Dim.answers = "map"
++    check("the camera comes right after it was asked: the whole picture that CarPlay begins with after it is not taken for the answer", there_again(9000) and "of the middle screen instead" not in the_log(), (props, asked_for()))
++    check("and CarPlay goes on", props["live"] == 2, props)
++
++
++def mapreturns():
++    """what has made the map go is over: it comes back by itself, without a new connection"""
++    def slowly(yes):
++        if OLD: Plane.deaf = yes; yes or Plane.show()
++        else: Decoder.delay = 25 * yes
++    def behind(what):
++        slowly(True); gone = until(lambda: what in the_log(), 3000); slowly(False); advance(200); return gone and props["dim"] == -5 and Dim.untouched()
++    map_on(30, pictures=60); advance(1200); live(); check("the map is there", there_again(3000), props); advance(4000)
++    check("the middle screen falls behind: the car has its display back", behind("not drawn any more"), props)
++    n = len(asked_for()); advance(8000); check("not at once", props["dim"] == -5, props)
++    check("CarPlay does well for ten seconds: the map is there again, and nothing had to be asked for", there_again(4000) and len(asked_for()) == n, (props, asked_for()))
++    advance(4000); slowly(True); until(lambda: "not decoded any more either" in the_log(), 3000); slowly(False); advance(200); shows = [c["type"] for c in Dim.commands]
++    check("further behind: it is not decoded any more either", props["dim"] == -5 and Dim.untouched(), props)
++    check("half a minute later it is there again", not there_again(25000) and there_again(12000), props)
++    check("the iPhone was asked for a whole picture and told to show the map, once", sorted(c["type"] for c in Dim.commands[len(shows):]) == ["forceKeyFrame", "showUI"], Dim.commands[len(shows):])
++    check("CarPlay went on all the while", props["live"] == 2 and "a picture is lost" not in the_log(), props)
++
++
++def seldom(ms, what=lambda: False):
++    """a long time, in which CarPlay has little to show"""
++    Car.every = 400; done = until(what, ms); Car.every = 0; return done
++
++
++def mapgap():
++    """CarPlay without a cable: nothing comes for a moment, and then all that was kept comes at once. That is no middle screen that is too slow"""
++    def gap(ms, pictures): Car.held = True; advance(ms); Car.held, Car.rush = False, pictures
++    map_on(30, pictures=60); advance(1200); live(); check("the map is there", there_again(3000), props); advance(3500); Decoder.delay = 12
++    for k in range(3): gap(700, 40); advance(5800); check("a gap of 0.7 seconds, time %d: the map stays" % (k + 1), props["dim"] == 5 and Dim.on_ours() and "falls behind" not in the_log(), props)
++    check("the log tells of it", len(re.findall("came at once after", the_log())) == 3, the_log()[-600:])
++    check("no picture of the middle screen is lost", props["live"] == 2 and "a picture is lost" not in the_log(), props)
++    gap(700, 40); Decoder.delay = 25; check("a gap, and too slow as well: the map makes way", until(lambda: props["dim"] == -5, 4500), props); Decoder.delay = 0; advance(1500); check("in time: still none is lost", props["live"] == 2 and "a picture is lost" not in the_log() and not Car.lost, (Car.lost, props))
++
++
++def mapidle():
++    """CarPlay shows something that hardly moves, as a page of music, and then a map that the decoder is too slow for: that is no gap, and the map makes way as soon as ever"""
++    map_on(30, pictures=60); advance(1200); live(); check("the map is there", there_again(3000), props); advance(3500)
++    for k in range(2):
++        Car.every = 400; advance(7000); Car.every, Decoder.delay, then = 0, 25, now
++        gone = until(lambda: props["dim"] == -5, 3000); took = round(now - then); Decoder.delay = 0
++        check("too slow, time %d: the map makes way within a second and a half" % (k + 1), gone and took <= 1500, took)
++        check("and no picture of the middle screen is lost", "a picture is lost" not in the_log() and props["live"] == 2, props); check("the map comes back", seldom(40000, lambda: props["dim"] == 5), props); advance(1500)
++    check("none of the pauses was taken for a gap", "came at once after" not in the_log())
++
++
++def mapagain():
++    """what makes the map go comes back again and again: so does the map, for as long as the iPhone is connected"""
++    def behind():
++        if OLD: Plane.deaf = True
++        else: Decoder.delay = 25
++        k = the_log().count("not drawn any more"); gone = until(lambda: the_log().count("not drawn any more") > k, 3000)
++        if OLD: Plane.deaf = False; Plane.show()
++        else: Decoder.delay = 0
++        advance(200); return gone and props["dim"] == -5
++    map_on(30, pictures=60); advance(1200); live(); check("the map is there", there_again(3000), props); advance(4000)
++    for k in range(6): check("behind, time %d: the map goes" % (k + 1), behind(), props); check("and is there again within 95 seconds", seldom(95000, lambda: props["dim"] == 5 and Dim.on_ours()), props); advance(1500)
++    check("CarPlay went on all the while", props["live"] == 2 and "a picture is lost" not in the_log(), props)
++
++
++def mapdoubt():
++    """a whole picture of the middle screen comes just as one of the map was asked for. Without a cable it may have come by itself: the map is tried again later, but not for ever"""
++    lost_one("middle"); check("it says to connect again", until(lambda: props["dim"] == 2, 4000) and "of the middle screen instead" in the_log(), props)
++    Dim.answers = "map"; check("not soon", not seldom(60000, lambda: props["dim"] == 5) and len(asked_for()) == 1, len(asked_for()))
++    check("a minute and a half later it is asked once more, and the map is there", seldom(40000, lambda: props["dim"] == 5 and Dim.on_ours()) and len(asked_for()) == 2, (props, len(asked_for())))
++    advance(2000); Dim.answers = "middle"; lose(); seldom(400000)
++    check("one that answers so three times in all is left alone for good", len(asked_for()) == 4 and props["dim"] == 2 and props["live"] == 2, (len(asked_for()), props))
++
++
++def mapyank():
++    """the iPhone is unplugged at every moment around the one when the map is tried again. The library's session is gone then, and a 3.2 has nobody who says so to the code in DiPO.exe: what waits there to be said must not be said any more"""
++    late = []
++    map_on(30, pictures=30); advance(1200); there_again(3000); advance(1500); place(2); advance(3000)      # nothing but the map runs: that is quicker here
++    for ms in (-400, -260, -140, -60, -4, 40, 120):
++        Dim.answers = "nothing"; k = the_log().count("no map for now"); lose(); until(lambda: the_log().count("no map for now") > k, 9000)
++        if ms < 0: advance(10000 + ms)
++        else: t = the_log().count("it is tried again"); until(lambda: the_log().count("it is tried again") > t, 12000); advance(1000 + ms)
++        Car.unplug(); n, gone = len(Dim.commands), now                             # the stream waits on inside, as after a pulled cable
++        while now - gone < 3000:
++            advance(20)
++            if len(Dim.commands) > n: late.append((ms, round(now - gone), Dim.commands[n]["type"])); n = len(Dim.commands)
++        Dim.alive = False; advance(500); Dim.server(); advance(200); Dim.answers = "map"; Dim.connect(pictures=30); Car.connect(); check("%d ms: the next connection has the map again" % ms, there_again(8000), props); advance(21000)      # it has held for 20 seconds: the connections do not count as failed
++    check("nothing is said to an iPhone that is gone", not late, late)
++
++
++def mapwell():
++    """after five good minutes it counts anew: the next time the map is back after ten seconds again, and the iPhone may be asked as often as at first"""
++    map_on(30, pictures=60); advance(1200); live(); check("the map is there", there_again(3000), props); advance(4000)
++    for k in range(9): lose(); check("lost, and asked for: time %d" % (k + 1), until(lambda: len(asked_for()) == k + 1, 4000) and there_again(3000), props); advance(300)
++    place(2); advance(305000); place(4); press(2, 1); check("CarPlay is there after five minutes", until(lambda: props["live"] == 2, 8000), props); advance(1000)
++    for k in range(9, 12): lose(); check("lost, and asked for: time %d" % (k + 1), until(lambda: len(asked_for()) == k + 1, 4000) and there_again(3000), props); advance(300)
++
++
++def mapsilent():
++    """the iPhone gives no whole picture for a while"""
++    lost_one("nothing"); n = len(asked_for())
++    check("asked three times: it says to connect again", until(lambda: props["dim"] == 2, 9000) and len(asked_for()) == 3, (props, asked_for()))
++    Dim.answers = "map"; check("later on it is told to show the map and asked once more, and the map comes back", there_again(16000) and sorted(c["type"] for c in Dim.commands[-2:]) == ["forceKeyFrame", "showUI"], (props, Dim.commands[-3:]))
++    place(2); advance(3000); Dim.answers = "nothing"; lose(); advance(240000); check("one that never answers is asked less and less", len(asked_for()) <= 14, len(asked_for())); k = len(asked_for()); advance(60000)
++    check("once in a minute at most", len(asked_for()) <= k + 1 and props["dim"] in (2, 3), (len(asked_for()), k, props))
++
++
+ # the map's connection ends while CarPlay runs: the log says how, and when
+ def map_ends(what, how, does):
+     n = len(the_log()); then = now; does(); advance(500)
+@@ -2783,6 +2906,22 @@ def unaskedquick():
+     for ms in (0, 130, 1900): pulled(); press(2, 1); advance(300); Car.unasked(after=max(ms, 120), lasts=40); comes("the page has asked before it came, %d ms" % ms); advance(1000)
+ 
+ 
++def unasked_map():
++    """an adapter for CarPlay without a cable that passes the map on, shown in full view with the map on the driver display"""
++    map_on(30); advance(1200); live(); check("the map is there", until(lambda: props["dim"] == 5, 3000), props); advance(2000)
++    Dim.alive = False; pulled(); Dim.server(); advance(200); Dim.connect(); Car.unasked(); page_asks(); comes("an adapter")
++    check("with the map", until(lambda: props["dim"] == 5 and Dim.on_ours(), 6000), props); advance(4000); Car.insists = 520
++def both_there(): return now_is("dim", "live") == (5, 2) and Dim.on_ours()
++
++
++def mapburst():
++    """an adapter lets go of the screen and takes it again, with all the pictures that it has kept meanwhile, while the map is there"""
++    unasked_map(); Car.kept, Car.heavy, Decoder.delay = 61, 3, 5
++    for i in range(5):
++        name = "time %d" % (i + 1); lets_go(484); advance(1500); is_quiet(name); check(name + ": the picture is there again, and none is lost", props["live"] == 2 and Car.stream and Car.lost == 0 and "a picture is lost" not in the_log(), (props, Car.lost))
++        check(name + ": the map stays", both_there() and "falls behind" not in the_log(), (props, the_log()[-500:])); check(name + ": or comes back by itself", until(both_there, 16000), props); advance(2000)
++
++
+ def unaskedfirst():
+     """it is the first that connects after the unit's start. DiPO.exe starts its thread for touches as it notes "CarPlay" for the first time, and only then leaves the phone its screen while the car shows a popup"""
+     start(); place(4); press(2, 1); advance(900)
+@@ -3661,5 +3800,5 @@ broken = [hex(a) for a, n in sizes.items() if bytes(uc.mem_read(a + n, 16)) != b
+ check("no write behind a block of memory", not broken, broken)
+ errors = [x for x in the_log().splitlines() if "ERROR" in x or " there is no " in x]
+ if VERBOSE: print(the_log())
+-check("no errors in the log but those expected", STORY in ("unaskedbusy", "unaskedmore", "ownbusy", "ownturn", "ownback", "ownend", "adapteralways", "drawncut", "drawnturn", "drawnpile", "drawnfails", "mapslow", "mapwrong", "mapdeaf", "mapother", "mapdown", "maptries", "mapdriver", "sharedown", "sharetwice", "directstart", "broken", "silent", "busy", "lastcall", "secondchance", "nothing", "gone", "stale", "other", "othernone", "wrongplaces", "pinchother", "closed", "refused", "race", "race2", "toolate", "slow", "strange", "nolist", "notjoined", "nokey", "camerafirst", "covered", "notmade", "reverse_late", "rejoinpending", "rejoinsilent", "rejoinmutekept", "rejoinendjam", "rejoinlost", "rejointired", "rejoinmend", "rejoinmend2", "reverse_jam", "rejoinjam", "beginjam", "beginlost", "crossed") or CASE == "map_new" or not errors, errors)
++check("no errors in the log but those expected", STORY in ("unaskedbusy", "unaskedmore", "ownbusy", "ownturn", "ownback", "ownend", "adapteralways", "drawncut", "drawnturn", "drawnpile", "drawnfails", "mapslow", "mapreturns", "mapidle", "mapgap", "mapagain", "mapdoubt", "mapsilent", "mapyank", "mapwrong", "mapdeaf", "mapother", "mapdown", "maptries", "mapdriver", "sharedown", "sharetwice", "directstart", "broken", "silent", "busy", "lastcall", "secondchance", "nothing", "gone", "stale", "other", "othernone", "wrongplaces", "pinchother", "closed", "refused", "race", "race2", "toolate", "slow", "strange", "nolist", "notjoined", "nokey", "camerafirst", "covered", "notmade", "reverse_late", "rejoinpending", "rejoinsilent", "rejoinmutekept", "rejoinendjam", "rejoinlost", "rejointired", "rejoinmend", "rejoinmend2", "reverse_jam", "rejoinjam", "beginjam", "beginlost", "crossed") or CASE == "map_new" or not errors, errors)
+ sys.exit(1 if fails else 0)
+-- 
+2.54.0 (Apple Git-157)
+
+
+From ff344f2175c322d011685dfe1cc78c055dbcd43d Mon Sep 17 00:00:00 2001
+From: ppftt <9016188+ppftt@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 17:12:26 +0100
+Subject: [PATCH 2/4] The page is told of a message of the car's, and of the
+ camera with no iPhone there
+
+Both are alew3's, from pull request 10 of CarPlay Core (bad080e, c0fe34c), written anew here for the states in turn.c; the two stories and most of the
+words are alew3's too. Both put this app from full view on the home screen, and the page goes back by itself only after what it is told of as a loan
+(carplay_lent). Of these two it was told nothing, so the app stayed in its tile. With an IHU 3.0 nothing changes, except that carplay_lent is 0 again
+three seconds after a loan in which the iPhone was unplugged: it stayed 2 until the next one came.
+
+The change as it was has run in a car with an IHU 3.2, on CarPlay Full 0.6.17. This form of it has not run in a car.
+
+New stories: popup, reverse_none.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ core/carplay.c       |  1 +
+ core/carplay_core.h  |  2 +-
+ core/turn.c          | 32 ++++++++++++++++++++++++++++++--
+ core/turn.h          |  1 +
+ docs/how-it-works.md | 10 +++++++++-
+ tests/test_unit.py   | 40 ++++++++++++++++++++++++++++++++++++++++
+ 6 files changed, 82 insertions(+), 4 deletions(-)
+
+diff --git a/core/carplay.c b/core/carplay.c
+index ff8d6d5..fe73d3d 100644
+--- a/core/carplay.c
++++ b/core/carplay.c
+@@ -174,6 +174,7 @@ STEP int look_there(const picture_way *way, const rejoin_way *again, u32 now, in
+   if (way->round) way->round(1);
+   if (carplay_look()) {
+     if (again) *once_more = again->due() == DUE_NOW;   /* the connected iPhone has the small size, and can connect once more */
++    turn_tell_page(now, wants, carplay_where == PLACE_FULL);
+     adapter_beat(now, 1, carplay_where && wants);
+     return 1;
+   }
+diff --git a/core/carplay_core.h b/core/carplay_core.h
+index f92371f..3c527d3 100644
+--- a/core/carplay_core.h
++++ b/core/carplay_core.h
+@@ -45,7 +45,7 @@ extern volatile unsigned carplay_sum;                  /* the checksum of the un
+ extern struct carplay_other { unsigned like; int moved; unsigned ui, code; } carplay_other;
+ extern volatile int carplay_size;                      /* the iPhone's picture. 0: the unit's own size; 1: large from the next connection on; 2: large; 3: the unit's own from the next connection on */
+ enum { LIVE_NOT_BACK = -5, LIVE_NO_DECODER, LIVE_NO_PICTURE, LIVE_NO_ANSWER, LIVE_NO_RING, LIVE_NO, LIVE_ASKED, LIVE_YES, LIVE_REJOIN };
+-extern volatile int carplay_lent;                      /* 1: the camera, a call or a dark screen has the screen; 2: for three seconds after that. The unit may bring the app back on the home screen */
++extern volatile int carplay_lent;                      /* 1: the camera, a call, a dark screen or a message of the car's has the screen; 2: for three seconds after that (one after a message). The unit may bring the app back on the home screen */
+ extern volatile int carplay_live;                      /* LIVE_YES: there is a picture. Below 0: why it ended; carplay_show(1) tries once more.
+                                                         * LIVE_REJOIN: the iPhone connects once more, see carplay_rejoin; LIVE_NOT_BACK: it did not come back, and has to be unplugged and connected */
+ extern volatile int carplay_x, carplay_y, carplay_w, carplay_h;      /* the picture, and where it is in full view. carplay_w 0: there is none */
+diff --git a/core/turn.c b/core/turn.c
+index 64a181b..0537a1f 100644
+--- a/core/turn.c
++++ b/core/turn.c
+@@ -69,8 +69,9 @@ int turn_car_takes(void)                                    /* the menu says tha
+  *   OURS_COMES  the same, but our own "CarPlay" is still on its way to DiPO.exe: the next mark is that one's -> LASTS
+  *   ENDS        without an iPhone DiPO.exe leaves no mark. The menu has said something else, and at the next look DiPO.exe has come to it, too
+  *   HELD        it is over, but the menu has said something just then, which DiPO.exe is to note first -> LASTS
+- * and PAST: the screen is the car's or the phone's again, and the page is told so for a while (carplay_lent 2). */
+-enum { NO_LOAN, LASTS, OURS_COMES, ENDS, HELD, PAST };
++ * and PAST: the screen is the car's or the phone's again, and the page is told so for a while (carplay_lent 2).
++ *   SHOWN       no loan, and turn_phase is not LENT: only the page is told of it as of one, by turn_tell_page() -> PAST */
++enum { NO_LOAN, LASTS, OURS_COMES, ENDS, HELD, PAST, SHOWN };
+ static struct {
+   int state;
+   u32 since;                                           /* in this state */
+@@ -95,6 +96,33 @@ int turn_was_alone(void) { int was = loan.alone; loan.alone = 0; return was; }
+ void turn_loan_past(u32 now) { if (loan.state == PAST && (int)(now - loan.since) > PAST_MS) loan_to(NO_LOAN); }
+ void turn_loan_forget(void) { loan_to(NO_LOAN); }
+ 
++/* A message of the car's takes full view away too: the one that comes as something is plugged in has put this app on the home screen eight times of eight (in a car with an IHU 3.2), and
++ * CarPlay then came up in the small tile. So the page is told of it as of a loan, and goes back to full view by itself. The app's place changed while the message was there, each time.
++ * The camera puts this app there too, just before its end (five times of five in that car). With CarPlay on the screen that is a loan. With nothing plugged in the page was told nothing, and the
++ * app stayed in the tile. So while it wants CarPlay shown it is told of the camera, a call and a dark screen then as well, also in the tile: it asks for nothing before they are over. On a 3.2 only:
++ * no log tells what the menu of a 3.0 says with no iPhone there */
++void turn_tell_page(u32 now, int asks, int in_full)
++{
++  enum { MESSAGE = 1, CAMERA, MESSAGE_PAST_MS = 1000 };      /* a second is enough for a message. Home, pressed within it, would lead back here too */
++  static int seen;
++  turn_loan_past(now);
++  if (dipo_at->kind->way->under) return;
++  if (turn_phase == LENT) { seen = CAMERA; return; }
++  if (dipo.status == SAID_CAMERA || dipo.status == SAID_CALL || dipo.status == SAID_OFF) {      /* one that comes after a message has the screen already: that is not over yet */
++    if (turn_phase >= WAITING || !asks || (!turn_is_lent() && seen != CAMERA)) return;      /* seen: unplugged meanwhile, and the screen is noted as the car's then */
++    seen = CAMERA;
++  } else if (dipo.status == SAID_POPUP) { if (in_full && !seen) seen = MESSAGE; if (!seen) return; }
++  else {
++    if (loan.state == SHOWN) {
++      loan_to(seen == MESSAGE && dipo.status == SAID_CARPLAY ? NO_LOAN : PAST);      /* the car's own CarPlay page was opened: that stays. At the camera's end the menu says so now and then though nobody has */
++      if (seen == MESSAGE) loan.since -= PAST_MS - MESSAGE_PAST_MS;
++    }
++    seen = 0;
++    return;
++  }
++  if (loan.state != SHOWN) loan_to(SHOWN);
++}
++
+ /* As the screen is already noted as the phone's, DiPO.exe asks the phone but does not ask the menu to switch to its own CarPlay page,
+  * which would end this one. Then its note of what the menu said is put back, so that the menu's next word counts as news. */
+ static u8 it_asks;                                     /* 0: the phone has the screen already, and DiPO.exe only gets the touches ready with our word */
+diff --git a/core/turn.h b/core/turn.h
+index 4d1657a..3816638 100644
+--- a/core/turn.h
++++ b/core/turn.h
+@@ -49,6 +49,7 @@ int turn_loan_stays(void);                             /* LENT, and the iPhone i
+ int turn_was_alone(void);                              /* once: the iPhone was away during the loan, and it may be too soon to ask it now */
+ void turn_loan_past(u32 now);                          /* the page has been told for long enough that it is over */
+ void turn_loan_forget(void);                           /* it is not to be told */
++void turn_tell_page(u32 now, int asks, int in_full);   /* after each look: a message, and the camera or a call with no iPhone there, are told as a loan. asks: the page wants CarPlay shown */
+ void turn_lent_end(void);
+ 
+ /* ---- for car32.c and car30.c ---- */
+diff --git a/docs/how-it-works.md b/docs/how-it-works.md
+index cf19283..08e4b03 100644
+--- a/docs/how-it-works.md
++++ b/docs/how-it-works.md
+@@ -123,7 +123,7 @@ the core could wait for without taking it from the car, so the core looks every
+ 
+ Within it there are four more, each with its states listed where it is defined, and each changed in that file only:
+ 
+-* a loan, in `turn.c`: `LASTS`, `OURS_COMES`, `ENDS`, `HELD`, `PAST`. `carplay_lent` is what the page sees of it.
++* a loan, in `turn.c`: `LASTS`, `OURS_COMES`, `ENDS`, `HELD`, `PAST`. `carplay_lent` is what the page sees of it. `SHOWN` is no loan: only the page is told of it as of one (`turn_tell_page()`).
+ * one try to get a picture, `shot` in [core/carplay.c](../core/carplay.c): `QUIET`, `REFUSED`, `RETURNED`, `LET_GO` before the phone is asked, `ASKED`, `OPENING`, `SEEN` after it.
+ * whether one may take the screen by itself, in [core/adapter.c](../core/adapter.c): `NOTHING`, `CONNECTS`, `RETURNS`, `LET_GO`.
+ * an iPhone that connects once more, in [core/rejoin30.c](../core/rejoin30.c), while `turn_phase` is `REJOINING`: one step in each round. Only the call to `DiPO.exe` itself is waited for, two seconds at most once its queue is ours.
+@@ -395,6 +395,14 @@ who has the screen is then put back with it (`menu_was_first()`).
+ 
+ The menu says "CarPlay" at the end even if full view was left meanwhile with the key for the home screen. So `LENT` goes on then, without a picture, until the camera is off, and `carplay_lent` is 2 for three seconds after it as ever.
+ 
++A message of the car's takes full view away as well. The one that comes as something is plugged in had the menu put the app on the home screen 1.1 to 1.3 seconds later, eight times of eight in a car
++with an IHU 3.2, and CarPlay then came up in the small tile. The menu says so (5), and says what is there when the message has gone, another 0.2 to 0.5 seconds later. So the page is told of it as of a
++loan (`carplay_lent`, 2 for one second), and can go back to full view by itself. If the message came over the tile, or the car's own CarPlay page was opened meanwhile, nothing is said.
++
++The reversing camera puts the app on the home screen as well, 30 to 160 ms before the menu says what comes after it: five times of five in that car, after 2.4 to 20.5 seconds. While CarPlay is on the
++screen that is a loan. With nothing plugged in there is none, and the app stayed in the tile (seen once). So on an IHU 3.2 a page that wants CarPlay shown is told of the camera, a call and
++a dark screen then as well: `carplay_lent` is 1 meanwhile, and 2 for three seconds after them, whatever the menu says at their end.
++
+ A test app that does the same has run in a car: the full view came back about 2 seconds after the camera, each time, and the app stayed open when the home key was pressed meanwhile.
+ **The code in this core has only been tested on a PC.**
+ 
+diff --git a/tests/test_unit.py b/tests/test_unit.py
+index 34b8117..cfb14cc 100644
+--- a/tests/test_unit.py
++++ b/tests/test_unit.py
+@@ -24,6 +24,7 @@ STORIES += [s + unit for s in ("freedgone", "pinch", "pinchpulled", "pinchuntied
+ STORIES += ["secondword", "othernone_30"]
+ STORIES += ["burst"]
+ STORIES += ["mapburst", "mapburst_new"]
++STORIES += ["popup", "popup_new", "reverse_none", "reverse_none_new"]
+ STORIES += ["mapcamera", "mapcamera_new", "mapcamera_30"]
+ STORIES += [s + unit for s in ("mapasksnot", "mapreturns", "mapsilent", "mapagain", "mapdoubt", "mapyank", "mapwell") for unit in ("", "_new", "_30")] + ["mapgap", "mapgap_new", "mapidle", "mapidle_new"]
+ STORIES += ["unasked", "unaskedfirst", "unaskedquick", "unaskedtile", "unaskedopen", "unaskedlate", "unaskedbusy", "unaskedleft", "unaskedagain", "unaskedthere", "unaskedaway", "unaskedown", "unaskedshut", "unaskedshutold", "unaskedshutown", "unaskedloan", "unaskedmore", "unaskedend", "unaskedendlarge", "waitsasked", "waitsleft", "adapterfirst", "cableonly"]
+@@ -3045,6 +3046,45 @@ def unaskedown():
+     check("whenever that is", not bad, bad)
+ 
+ 
++def popup():
++    """a message of the car's, as when something is plugged in: 1.3 seconds later the unit has put this app from full view on the home screen, and the message is over 0.4 seconds after that (in the log of a car). The page
++    goes back to full view by itself after a loan of the screen, so it is told of one"""
++    start(); place(4); press(2, 1); advance(900)
++    def message(there=1300, over=450): Car.menu(5); advance(there); place(3); advance(over); lent = props["lent"]; Car.menu(6); advance(500); return lent
++    for there, over in ((1300, 450), (1060, 710), (1340, 200)):
++        check("it is told while the message is there, and after it", (message(there, over), props["lent"]) == (1, 2), props); place(4); advance(1500); check("not for long: home is pressed later than that", props["lent"] == 0, props)
++    place(3); advance(500); check("opened in the tile, where it was put: nothing is said", (message(), props["lent"]) == (0, 0), props); place(4); advance(500)
++    Car.menu(5); advance(1300); place(2); advance(100); Car.menu(3); advance(600); check("the car's own CarPlay page is opened meanwhile: that stays", props["lent"] == 0, props)
++    Car.menu(6); advance(300); place(4); advance(500); Car.menu(5); advance(1300); place(3); Car.menu(1); advance(1500); check("a call comes: it is not over yet", props["lent"] == 1, props); Car.menu(6); advance(300); check("but then", props["lent"] == 2, props)
++    place(4); Car.connect(); page_asks(); comes("an iPhone after that"); m = len(Car.sent); Car.menu(5); advance(1300); place(3); advance(450); Car.menu(6); advance(300)
++    check("the same with CarPlay on the screen", props["lent"] == 2, props); place(4); check("and CarPlay is in full view again", until(lambda: props["live"] == 2 and drawn.get("at") == place_of(10, 56, 748, 856), 5000) and not Car.asked_menu, (props, drawn, Car.asked_menu))
++
++
++def reverse_none():
++    """the camera with nothing plugged in. At its end the unit puts this app from full view on the home screen, a moment before the menu says what is there now (30 to 160 ms, five times of five in the logs of a car). The page
++    goes back to full view by itself after a loan of the screen, so it is told of one, as with CarPlay on the screen"""
++    start(); place(4); press(2, 1); advance(900)
++    def ends(*after, tile=True):                                    # the tile first, then the menu's word. The core looks four times a second, and so does the page
++        if tile: place(3); advance(50)
++        for v in after[:-1]: Car.menu(v); advance(250)
++        Car.menu(after[-1]); advance(600); return props["lent"]
++    def over(name): advance(1900); a = props["lent"]; advance(1200); check(name + ": for three seconds, and no longer", (a, props["lent"]) == (2, 0), (a, props))
++    for first, ms, name in ((0, 2500, "the camera"), (0, 20400, "the camera, for long"), (1, 9000, "a call"), (4, 5000, "a dark screen")):
++        for after in ((2, 6), (6,), (3,)):
++            Car.menu(first); advance(600); a = props["lent"]; advance(ms - 600); b = props["lent"]; said = ends(*after)
++            check("%s, and then %s: the page is told while it is there, and after it" % (name, after), (a, b, said) == (1, 1, 2), (a, b, said)); place(4); over(name); Car.menu(6); advance(600)
++    Car.menu(0); advance(250); check("a short look back", ends(6) == 2, props); place(4); over("a short look back")
++    place(3); advance(500); Car.menu(0); advance(3000); a = props["lent"]; check("opened in the tile: the page is told too, as it asks for full view only after that", (a, ends(6, tile=False)) == (1, 2), (a, props)); place(4); over("in the tile")
++    Car.menu(0); advance(2500); place(3); Car.menu(5); advance(1300); a = props["lent"]; check("a message comes right after it: not over yet, and then it is", (a, ends(6, tile=False)) == (1, 2), (a, props)); place(4); over("after that message")
++    Car.menu(5); advance(400); Car.menu(0); advance(2500); a = props["lent"]; check("the camera comes during a message", (a, ends(6)) == (1, 2), (a, props)); place(4); over("after a message")
++    press(2, 0); place(2); Car.menu(0); advance(3000); check("closed: nothing is said", (props["lent"], ends(6, tile=False)) == (0, 0), props); place(4); press(2, 1); advance(600)
++    check("nothing was said to the unit", not Car.says and not Car.asked_menu, (Car.says, Car.asked_menu))
++    for name, come in (("an iPhone", Car.connect),):
++        Car.menu(0); advance(1000); come(); page_asks(); advance(1500); check(name + " comes while the camera is on: nothing is asked for", props["lent"] == 1 and props["live"] != 2 and not Car.asked_menu, (props, Car.asked_menu))
++        check("the camera is over", ends(6) == 2, props); place(4); drawn.pop("at", None); press(2, 1); comes(name); advance(4000); check("and so is that", props["lent"] == 0, props)
++        Car.menu(0); advance(1500); a = props["lent"]; Car.unplug(); advance(2000); b = props["lent"]; check(name + " is unplugged while the camera is on: it is there still", (a, b, ends(6)) == (1, 1, 2), (a, b, props)); place(4); press(2, 1); over("without " + name)
++
++
+ def adapter_there(known=True):
+     """an adapter shows its iPhone's picture in full view. Not known: it had connected before this app was opened, and was asked like an iPhone"""
+     pulled(); place(4); press(2, 1); advance(700)
+-- 
+2.54.0 (Apple Git-157)
+
+
+From ec6f0a06a7f8e7b26b93352eb3fbb8acb34a3902 Mon Sep 17 00:00:00 2001
+From: ppftt <9016188+ppftt@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 17:11:57 +0100
+Subject: [PATCH 3/4] After a gap the map makes way in time if the middle
+ screen stands still
+
+With none of the waiting pictures done for three seconds CarPlay's picture would have begun anew before the map was taken away. Found with an IHU 3.0 in
+the emulator; the stories mapgap and mapidle run for one too now.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ core/map.c           | 12 +++++++-----
+ docs/how-it-works.md |  2 +-
+ tests/test_unit.py   | 15 +++++++++++----
+ 3 files changed, 19 insertions(+), 10 deletions(-)
+
+diff --git a/core/map.c b/core/map.c
+index 3be9441..6aee58a 100644
+--- a/core/map.c
++++ b/core/map.c
+@@ -284,18 +284,20 @@ static int beside(void) { return stream != NONE && aside.state != UNDECODED; }
+  *   NO_GAP     pictures come -> AFTER_GAP, with the first one after GAP_MS without any
+  *   AFTER_GAP  it may be a pause only, as the iPhone sends nothing while nothing moves -> PILED, when more come than RATE a second; -> NO_GAP, after a second
+  *   PILED      the map stays, though they wait -> NO_GAP, when the decoder is done with them, or cannot be: after PILE_MS, or when a quarter of the ring is full of them, as it is
+- *              not emptied then (ring_read). If it was not done with them in time, the next ten seconds have no such grace */
+-static struct { int state, ms; u32 came, seen, first, before, late_at; } gap;      /* ms: how long nothing came; when the last one did, and how many so far; the first one after the gap, and how many had come before it; when PILED did not help */
++ *              not emptied then (ring_read), or when none is decoded for STILL_MS: after three seconds of that CarPlay's picture would begin anew (what_is_wrong). If it was not done
++ *              with them in time, the next ten seconds have no such grace */
++static struct { int state, ms; u32 came, seen, first, before, decoded, moved, late_at; } gap;      /* ms: how long nothing came; how many were decoded, and moved: since when it is that many; when the last one came, and how many so far; the first one after the gap, and how many had come before it; when PILED did not help */
+ enum { MANY_WAIT = 10 };                               /* pictures, a sixth of a second: the decoder needs up to a tenth for the first one (VIDEO_SLOTS) */
+ static int after_gap(u32 now)
+ {
+-  enum { GAP_MS = 300, LOOK_MS = 1000, RATE = 60, PILE_MS = 3000, SETTLED_MS = 500, AGAIN_MS = 10000, MOST_FULL = 25 };
++  enum { GAP_MS = 300, LOOK_MS = 1000, RATE = 60, PILE_MS = 3000, SETTLED_MS = 500, STILL_MS = 1000, AGAIN_MS = 10000, MOST_FULL = 25 };
+   u32 before = gap.seen;
+   int nothing = (int)(ring_came - gap.came), first = !gap.came;
+   gap.came = ring_came; gap.seen = ring_count.pictures;
+-  if (nothing >= GAP_MS && !first && gap.state != PILED) { gap.state = AFTER_GAP; gap.ms = nothing; gap.first = ring_came; gap.before = before; }
++  if (nothing >= GAP_MS && !first && gap.state != PILED) { gap.state = AFTER_GAP; gap.ms = nothing; gap.first = gap.moved = ring_came; gap.before = before; }
+   if (gap.seen < before) gap.state = NO_GAP;           /* the picture has ended, and they are counted from the beginning */
+   if (gap.state == NO_GAP) return 0;
++  if (video_pictures != gap.decoded) { gap.decoded = video_pictures; gap.moved = now; }
+   u32 n = gap.seen - gap.before;
+   int ms = (int)(now - gap.first);
+   if (gap.state == AFTER_GAP) {
+@@ -305,7 +307,7 @@ static int after_gap(u32 now)
+     gap.state = PILED;
+   }
+   int waits = carplay_waits() > MANY_WAIT;
+-  if (ms < PILE_MS && ring_full() < MOST_FULL && (ms < SETTLED_MS || waits)) return 1;
++  if (ms < PILE_MS && ring_full() < MOST_FULL && (ms < SETTLED_MS || (waits && (int)(now - gap.moved) < STILL_MS))) return 1;
+   if (waits) gap.late_at = now | 1;
+   gap.state = NO_GAP;
+   return 0;
+diff --git a/docs/how-it-works.md b/docs/how-it-works.md
+index 08e4b03..8a3ba84 100644
+--- a/docs/how-it-works.md
++++ b/docs/how-it-works.md
+@@ -273,7 +273,7 @@ LIVI (f-io) and SensusCarPlay (klusekP) wake the map with the same two commands.
+ 
+ **A gap in the radio link.** Without a cable CarPlay's pictures stop for a moment when the link is disturbed, and then those that were kept come at once. They wait for the
+ decoder then, which looks like a middle screen that is too slow. So if more than 60 a second come after 0.3 seconds without any, the map has up to three seconds in which it
+-does not go for that (`after_gap()`). A pause alone does not count, as nothing comes while nothing moves. If the iPhone ends the map's stream itself, only a new one from it
++does not go for that (`after_gap()`), and one second if the decoder gets none of them done. A pause alone does not count, as nothing comes while nothing moves. If the iPhone ends the map's stream itself, only a new one from it
+ helps. In the emulator only so far.
+ 
+ **Only one route.** `carplay_route` says who guides one: the iPhone or the car's own navigation. The one that starts ends the other's: DiPO.exe
+diff --git a/tests/test_unit.py b/tests/test_unit.py
+index cfb14cc..1ad3de9 100644
+--- a/tests/test_unit.py
++++ b/tests/test_unit.py
+@@ -26,7 +26,7 @@ STORIES += ["burst"]
+ STORIES += ["mapburst", "mapburst_new"]
+ STORIES += ["popup", "popup_new", "reverse_none", "reverse_none_new"]
+ STORIES += ["mapcamera", "mapcamera_new", "mapcamera_30"]
+-STORIES += [s + unit for s in ("mapasksnot", "mapreturns", "mapsilent", "mapagain", "mapdoubt", "mapyank", "mapwell") for unit in ("", "_new", "_30")] + ["mapgap", "mapgap_new", "mapidle", "mapidle_new"]
++STORIES += [s + unit for s in ("mapasksnot", "mapreturns", "mapsilent", "mapagain", "mapdoubt", "mapyank", "mapwell") for unit in ("", "_new", "_30")] + ["mapgap", "mapgap_new", "mapgap_30", "mapidle", "mapidle_new", "mapidle_30"]
+ STORIES += ["unasked", "unaskedfirst", "unaskedquick", "unaskedtile", "unaskedopen", "unaskedlate", "unaskedbusy", "unaskedleft", "unaskedagain", "unaskedthere", "unaskedaway", "unaskedown", "unaskedshut", "unaskedshutold", "unaskedshutown", "unaskedloan", "unaskedmore", "unaskedend", "unaskedendlarge", "waitsasked", "waitsleft", "adapterfirst", "cableonly"]
+ STORIES += ["freed", "freed_30", "fewslots"]
+ STORIES += [s + "_30" for s in ("older", "map", "maplook", "maplooklive", "mapthreads", "mapother", "mapdown", "maptries", "mapflaps", "mapback", "mapwrong", "mapdeaf", "mapended", "mapbroken", "mapslow", "maptaken", "mapover", "mapforced", "mapnospare", "mapneeds", "mapneedsdrawn", "mapdriver", "plane", "small", "menu", "jam", "playerless", "lateend", "silent", "nothing", "gone", "stale", "other", "wrongplaces", "closed", "refused", "back", "busy", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again",
+@@ -2672,6 +2672,13 @@ def seldom(ms, what=lambda: False):
+     Car.every = 400; done = until(what, ms); Car.every = 0; return done
+ 
+ 
++def too_slow(is_so):
++    """the decoder is, or on a 3.0 the renderer takes no more"""
++    if not OLD: Decoder.delay = 25 if is_so else 0
++    else:
++        Plane.deaf = is_so
++        if not is_so: Plane.show()
++
+ def mapgap():
+     """CarPlay without a cable: nothing comes for a moment, and then all that was kept comes at once. That is no middle screen that is too slow"""
+     def gap(ms, pictures): Car.held = True; advance(ms); Car.held, Car.rush = False, pictures
+@@ -2679,15 +2686,15 @@ def mapgap():
+     for k in range(3): gap(700, 40); advance(5800); check("a gap of 0.7 seconds, time %d: the map stays" % (k + 1), props["dim"] == 5 and Dim.on_ours() and "falls behind" not in the_log(), props)
+     check("the log tells of it", len(re.findall("came at once after", the_log())) == 3, the_log()[-600:])
+     check("no picture of the middle screen is lost", props["live"] == 2 and "a picture is lost" not in the_log(), props)
+-    gap(700, 40); Decoder.delay = 25; check("a gap, and too slow as well: the map makes way", until(lambda: props["dim"] == -5, 4500), props); Decoder.delay = 0; advance(1500); check("in time: still none is lost", props["live"] == 2 and "a picture is lost" not in the_log() and not Car.lost, (Car.lost, props))
++    gap(700, 40); too_slow(True); check("a gap, and too slow as well: the map makes way", until(lambda: props["dim"] == -5, 4500), props); too_slow(False); advance(1500); check("in time: still none is lost", props["live"] == 2 and "a picture is lost" not in the_log() and not Car.lost, (Car.lost, props))
+ 
+ 
+ def mapidle():
+     """CarPlay shows something that hardly moves, as a page of music, and then a map that the decoder is too slow for: that is no gap, and the map makes way as soon as ever"""
+     map_on(30, pictures=60); advance(1200); live(); check("the map is there", there_again(3000), props); advance(3500)
+     for k in range(2):
+-        Car.every = 400; advance(7000); Car.every, Decoder.delay, then = 0, 25, now
+-        gone = until(lambda: props["dim"] == -5, 3000); took = round(now - then); Decoder.delay = 0
++        Car.every = 400; advance(7000); Car.every, then = 0, now; too_slow(True)
++        gone = until(lambda: props["dim"] == -5, 3000); took = round(now - then); too_slow(False)
+         check("too slow, time %d: the map makes way within a second and a half" % (k + 1), gone and took <= 1500, took)
+         check("and no picture of the middle screen is lost", "a picture is lost" not in the_log() and props["live"] == 2, props); check("the map comes back", seldom(40000, lambda: props["dim"] == 5), props); advance(1500)
+     check("none of the pauses was taken for a gap", "came at once after" not in the_log())
+-- 
+2.54.0 (Apple Git-157)
+
+
+From f74eb3b0dab41eca84624dab11e14205bdc91288 Mon Sep 17 00:00:00 2001
+From: ppftt <9016188+ppftt@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 17:24:01 +0100
+Subject: [PATCH 4/4] During a message of the car's the map makes way for the
+ middle screen as ever
+
+The page is told of a message as of a loan, but CarPlay's pictures go on meanwhile: so the look at how many of them wait goes on too. New story:
+mappopup, the map and such a message together. And mapyank ends the session as a 3.0's library does, which the code inside goes by.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ core/internal.h    |  1 +
+ core/map.c         |  2 +-
+ core/turn.c        |  3 +++
+ tests/test_unit.py | 19 +++++++++++++++++--
+ 4 files changed, 22 insertions(+), 3 deletions(-)
+
+diff --git a/core/internal.h b/core/internal.h
+index 2f98738..ab5180c 100644
+--- a/core/internal.h
++++ b/core/internal.h
+@@ -64,6 +64,7 @@ HANDLE dipo_process(void);
+ enum { NO_PHONE = 1, AWAITED, COMING, STARTED, FAILED };      /* dipo.session, DiPO.exe's note of the iPhone, and the `session` below. AWAITED: it waits for the phone's network connection; COMING: it connects; STARTED: connected with CarPlay */
+ extern int dipo_map;                                   /* 1: this DiPO.exe is one that has had the map in it: a 3.2 of which car_places.ui is known, or a 3.0 */
+ int carplay_waits(void);                               /* how many pictures of the middle screen wait for their decoder */
++int turn_on_loan(void);                                /* turn.c: carplay_lent, but not where only the page is told so (turn_tell_page) */
+ int has_mark(const wchar_t *name);                     /* a file of that name in data */
+ void keep_mark(const wchar_t *name, int on);
+ void map_mark(int rate);                               /* remembers it for the next start; 0: off */
+diff --git a/core/map.c b/core/map.c
+index 6aee58a..d9069b4 100644
+--- a/core/map.c
++++ b/core/map.c
+@@ -319,7 +319,7 @@ static void look_at_middle(u32 now)
+ {
+   enum { BEGINS_MS = 3000, LONG_MS = 100, LONGER_MS = 300 };      /* LONGER: once it is not drawn any more, which is to help first */
+   int piled = after_gap(now);
+-  if (carplay_live != LIVE_YES || carplay_lent) { aside.live_since = aside.full_since = 0; return; }
++  if (carplay_live != LIVE_YES || turn_on_loan()) { aside.live_since = aside.full_since = 0; return; }      /* during a message of the car's CarPlay's pictures go on */
+   if (!aside.live_since) aside.live_since = now | 1;
+   if (!beside() || now - aside.live_since < BEGINS_MS || piled || carplay_waits() <= MANY_WAIT) { aside.full_since = 0; return; }
+   if (!aside.full_since) aside.full_since = now | 1;
+diff --git a/core/turn.c b/core/turn.c
+index 0537a1f..96d9341 100644
+--- a/core/turn.c
++++ b/core/turn.c
+@@ -77,13 +77,16 @@ static struct {
+   u32 since;                                           /* in this state */
+   u32 word;                                            /* what the menu said when it began */
+   int alone;                                           /* the iPhone was away meanwhile: it may be too soon to ask it afterwards */
++  int shown;                                           /* SHOWN, or PAST after that */
+ } loan;
+ static void loan_to(int state)
+ {
++  loan.shown = state == SHOWN || (state == PAST && loan.shown);
+   loan.state = state; loan.since = GetTickCount();
+   carplay_lent = state == NO_LOAN ? 0 : state == PAST ? 2 : 1;
+ }
+ int turn_is_lent(void) { return lent_to_car(dipo.owner); }
++int turn_on_loan(void) { return carplay_lent && !loan.shown; }
+ void turn_lend(void)
+ {
+   turn_to(LENT, "the car needs it for a while"); loan.word = dipo.status; loan_to(LASTS);
+diff --git a/tests/test_unit.py b/tests/test_unit.py
+index 1ad3de9..55ab9e3 100644
+--- a/tests/test_unit.py
++++ b/tests/test_unit.py
+@@ -24,7 +24,7 @@ STORIES += [s + unit for s in ("freedgone", "pinch", "pinchpulled", "pinchuntied
+ STORIES += ["secondword", "othernone_30"]
+ STORIES += ["burst"]
+ STORIES += ["mapburst", "mapburst_new"]
+-STORIES += ["popup", "popup_new", "reverse_none", "reverse_none_new"]
++STORIES += ["popup", "popup_new", "reverse_none", "reverse_none_new", "mappopup", "mappopup_new"]
+ STORIES += ["mapcamera", "mapcamera_new", "mapcamera_30"]
+ STORIES += [s + unit for s in ("mapasksnot", "mapreturns", "mapsilent", "mapagain", "mapdoubt", "mapyank", "mapwell") for unit in ("", "_new", "_30")] + ["mapgap", "mapgap_new", "mapgap_30", "mapidle", "mapidle_new", "mapidle_30"]
+ STORIES += ["unasked", "unaskedfirst", "unaskedquick", "unaskedtile", "unaskedopen", "unaskedlate", "unaskedbusy", "unaskedleft", "unaskedagain", "unaskedthere", "unaskedaway", "unaskedown", "unaskedshut", "unaskedshutold", "unaskedshutown", "unaskedloan", "unaskedmore", "unaskedend", "unaskedendlarge", "waitsasked", "waitsleft", "adapterfirst", "cableonly"]
+@@ -2689,6 +2689,20 @@ def mapgap():
+     gap(700, 40); too_slow(True); check("a gap, and too slow as well: the map makes way", until(lambda: props["dim"] == -5, 4500), props); too_slow(False); advance(1500); check("in time: still none is lost", props["live"] == 2 and "a picture is lost" not in the_log() and not Car.lost, (Car.lost, props))
+ 
+ 
++def mappopup():
++    """a message of the car's comes over full view while the map is there: the unit puts this app on the home screen, and its page goes back. The page is told of that as of a loan, and the map goes by that too"""
++    def message(slow=False):
++        Car.menu(5); advance(600); told = props["lent"]; too_slow(slow); advance(700); place(3); advance(450); Car.menu(6); advance(500); told = told, props["lent"]; place(4); return told
++    map_on(30, pictures=60); advance(1200); live(); check("the map is there", there_again(3000), props); advance(4000)
++    for k in range(3):
++        told = message(); back = until(lambda: props["live"] == 2 and drawn.get("at") == place_of(10, 56, 748, 856), 5000); advance(4500)
++        check("a message, time %d: full view and the map are there after it" % (k + 1), (told, back, props["lent"]) == ((1, 2), True, 0) and now_is("dim", "live") == (5, 2) and Dim.on_ours(), (told, back, props))
++    check("the map did not go for it", "falls behind" not in the_log() and "it is tried again" not in the_log(), the_log()[-600:])
++    message(slow=True); then = now; gone = until(lambda: props["dim"] == -5, 9000); took = round(now - then); too_slow(False)
++    check("too slow during a message: the map makes way as ever, not only after it", gone and took <= 500, (took, props)); advance(1500)
++    check("no picture of the middle screen is lost, and CarPlay goes on", "a picture is lost" not in the_log() and not Car.lost and props["live"] == 2, (Car.lost, props)); check("and the map comes back", there_again(16000), props)
++
++
+ def mapidle():
+     """CarPlay shows something that hardly moves, as a page of music, and then a map that the decoder is too slow for: that is no gap, and the map makes way as soon as ever"""
+     map_on(30, pictures=60); advance(1200); live(); check("the map is there", there_again(3000), props); advance(3500)
+@@ -2731,6 +2745,7 @@ def mapyank():
+         Dim.answers = "nothing"; k = the_log().count("no map for now"); lose(); until(lambda: the_log().count("no map for now") > k, 9000)
+         if ms < 0: advance(10000 + ms)
+         else: t = the_log().count("it is tried again"); until(lambda: the_log().count("it is tried again") > t, 12000); advance(1000 + ms)
++        if OLD: Dim.over()                                                         # its library says so to the code inside, see mapover
+         Car.unplug(); n, gone = len(Dim.commands), now                             # the stream waits on inside, as after a pulled cable
+         while now - gone < 3000:
+             advance(20)
+@@ -3847,5 +3862,5 @@ broken = [hex(a) for a, n in sizes.items() if bytes(uc.mem_read(a + n, 16)) != b
+ check("no write behind a block of memory", not broken, broken)
+ errors = [x for x in the_log().splitlines() if "ERROR" in x or " there is no " in x]
+ if VERBOSE: print(the_log())
+-check("no errors in the log but those expected", STORY in ("unaskedbusy", "unaskedmore", "ownbusy", "ownturn", "ownback", "ownend", "adapteralways", "drawncut", "drawnturn", "drawnpile", "drawnfails", "mapslow", "mapreturns", "mapidle", "mapgap", "mapagain", "mapdoubt", "mapsilent", "mapyank", "mapwrong", "mapdeaf", "mapother", "mapdown", "maptries", "mapdriver", "sharedown", "sharetwice", "directstart", "broken", "silent", "busy", "lastcall", "secondchance", "nothing", "gone", "stale", "other", "othernone", "wrongplaces", "pinchother", "closed", "refused", "race", "race2", "toolate", "slow", "strange", "nolist", "notjoined", "nokey", "camerafirst", "covered", "notmade", "reverse_late", "rejoinpending", "rejoinsilent", "rejoinmutekept", "rejoinendjam", "rejoinlost", "rejointired", "rejoinmend", "rejoinmend2", "reverse_jam", "rejoinjam", "beginjam", "beginlost", "crossed") or CASE == "map_new" or not errors, errors)
++check("no errors in the log but those expected", STORY in ("unaskedbusy", "unaskedmore", "ownbusy", "ownturn", "ownback", "ownend", "adapteralways", "drawncut", "drawnturn", "drawnpile", "drawnfails", "mapslow", "mappopup", "mapreturns", "mapidle", "mapgap", "mapagain", "mapdoubt", "mapsilent", "mapyank", "mapwrong", "mapdeaf", "mapother", "mapdown", "maptries", "mapdriver", "sharedown", "sharetwice", "directstart", "broken", "silent", "busy", "lastcall", "secondchance", "nothing", "gone", "stale", "other", "othernone", "wrongplaces", "pinchother", "closed", "refused", "race", "race2", "toolate", "slow", "strange", "nolist", "notjoined", "nokey", "camerafirst", "covered", "notmade", "reverse_late", "rejoinpending", "rejoinsilent", "rejoinmutekept", "rejoinendjam", "rejoinlost", "rejointired", "rejoinmend", "rejoinmend2", "reverse_jam", "rejoinjam", "beginjam", "beginlost", "crossed") or CASE == "map_new" or not errors, errors)
+ sys.exit(1 if fails else 0)
+-- 
+2.54.0 (Apple Git-157)
+

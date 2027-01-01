@@ -1,0 +1,106 @@
+From 073a2a91444ca01501570376e0860e07f9ee7550 Mon Sep 17 00:00:00 2001
+From: ppftt <9016188+ppftt@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 16:54:49 +0100
+Subject: [PATCH 1/2] 0.8.9-mapback, a test version: the map on the driver
+ display comes back by itself
+
+0.8.9 on CarPlay Core 72fda06 (its main: the map stays after the camera) with the return of the map.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ NOTICE.txt   | 3 +++
+ app.conf     | 4 ++--
+ carplay-core | 2 +-
+ qml/main.qml | 2 +-
+ 4 files changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/NOTICE.txt b/NOTICE.txt
+index cabe38e..61c4256 100644
+--- a/NOTICE.txt
++++ b/NOTICE.txt
+@@ -1,5 +1,8 @@
+ CarPlay Full | Personal, noncommercial project
+ A changed copy of Lysview (https://github.com/Lystic317/lysviewv2.0), cut down to CarPlay in full view. Changed by nis057489 in December 2026.
++
++This is a test version, 0.8.9-mapback, changed by ppftt on 1 January 2027: the return of the map on the driver display (carplay-core/core/map.c,
++carplay-core/core/ring.c) and a sentence of the page about it (qml/main.qml). It is not a release of nis057489.
+ Experimental. Not affiliated with Volvo or Apple.
+ 
+ Copyright (C) 2026 Zephyre195
+diff --git a/app.conf b/app.conf
+index 28369eb..ff894f8 100644
+--- a/app.conf
++++ b/app.conf
+@@ -4,8 +4,8 @@ PartNumber      = 22775293CP     ; its own: CARPLAYF on the keys of a phone
+ ApplicationName = CarPlay Full
+ Category        = 3              ; other
+ ViewProcess     = CarPlayFull.exe
+-Version         = 49             ; the number units compare: raise it for every release
+-VersionName     = 0.8.9          ; the version shown to people
++Version         = 50             ; the number units compare: raise it for every release
++VersionName     = 0.8.9-mapback  ; the version shown to people
+ MemoryKB        = 65536
+ AudioPriority   = 1              ; other. With 0 (media) the car gives the app its sound when it is opened, and the radio goes silent
+ MaximizedTile   = 1
+diff --git a/carplay-core b/carplay-core
+index b621971..fa03da8 160000
+--- a/carplay-core
++++ b/carplay-core
+@@ -1 +1 @@
+-Subproject commit b6219712a07787112c37f8bfb69cfa258b12ea16
++Subproject commit fa03da829d10b9ccb21a7661d6fc04c5590595e7
+diff --git a/qml/main.qml b/qml/main.qml
+index 4b02f60..6bb9217 100644
+--- a/qml/main.qml
++++ b/qml/main.qml
+@@ -146,7 +146,7 @@ Item {
+ 
+     // The iPhone learns of the map when it connects, so it is chosen while CarPlay is not on the screen.
+     property string dimSays: {
+-        if (dim === -5) return "It was turned off, as CarPlay fell behind. It is tried again when the iPhone connects."
++        if (dim === -5) return "It was turned off, as CarPlay fell behind. It is tried again by itself, and when the iPhone connects."
+         if (dim === -4) return "No decoder could be had for it."
+         if (dim === -3) return "This car has another CarPlay program. There is no map for it yet."
+         if (dim === -2) return "The car's CarPlay program is out of reach."
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 5b04f2120a73c810b5de7e789ace3a270f3cc82c Mon Sep 17 00:00:00 2001
+From: ppftt <9016188+ppftt@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 17:12:26 +0100
+Subject: [PATCH 2/2] 0.8.9-mapback: full view comes back after a message of
+ the car's, and after the camera with no iPhone there
+
+The engine tells the page of both, as it did in 0.6.17-mapback: alew3's change, written anew for this engine. The page goes back by itself as it is.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ NOTICE.txt   | 3 ++-
+ carplay-core | 2 +-
+ 2 files changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/NOTICE.txt b/NOTICE.txt
+index 61c4256..010f37b 100644
+--- a/NOTICE.txt
++++ b/NOTICE.txt
+@@ -2,7 +2,8 @@ CarPlay Full | Personal, noncommercial project
+ A changed copy of Lysview (https://github.com/Lystic317/lysviewv2.0), cut down to CarPlay in full view. Changed by nis057489 in December 2026.
+ 
+ This is a test version, 0.8.9-mapback, changed by ppftt on 1 January 2027: the return of the map on the driver display (carplay-core/core/map.c,
+-carplay-core/core/ring.c) and a sentence of the page about it (qml/main.qml). It is not a release of nis057489.
++carplay-core/core/ring.c), the way back to full view after a message and after the camera, from alew3's change (carplay-core/core/turn.c), and a
++sentence of the page about the map (qml/main.qml). It is not a release of nis057489.
+ Experimental. Not affiliated with Volvo or Apple.
+ 
+ Copyright (C) 2026 Zephyre195
+diff --git a/carplay-core b/carplay-core
+index fa03da8..f74eb3b 160000
+--- a/carplay-core
++++ b/carplay-core
+@@ -1 +1 @@
+-Subproject commit fa03da829d10b9ccb21a7661d6fc04c5590595e7
++Subproject commit f74eb3b0dab41eca84624dab11e14205bdc91288
+-- 
+2.54.0 (Apple Git-157)
+
