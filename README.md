@@ -1,45 +1,46 @@
 # CarPlay Full, a test version
 
 > [!CAUTION]
-> **0.8.9-mapback2 has not run in a car yet.** It ran in an emulator only: try it while parked. Installing unofficial software can permanently damage your car's head unit. It comes without any warranty.
-> **0.8.9-mapback**, the same without the two new things below, and **0.6.17-mapback**, which did run in our car with an IHU 3.2, are under **Versions**.
+> **0.6.17-auto and 0.6.17-mapback3 have not run in a car yet.** They ran in an emulator only: try them while parked. Installing unofficial software can permanently damage your car's head unit. It comes without any warranty.
+> **0.6.17-mapback**, the one before them, runs well in our car with an IHU 3.2. All of them are under **Versions**.
 
-This is [CarPlay Full](https://github.com/nis057489/Sensus_Fullscreen_Carplay) 0.8.9, a test version by nis057489, with changes of ours
-([engine](sources/0.8.9-mapback2-core.patch), [app](sources/0.8.9-mapback2-app.patch)).
+This is [CarPlay Full](https://github.com/nis057489/Sensus_Fullscreen_Carplay) 0.6.17, a test version by nis057489, with changes of ours
+([engine](sources/0.6.17-auto-core.patch), [app](sources/0.6.17-auto-app.patch)).
 
-## New in 0.8.9-mapback2
+**Why 0.6.17 again, and not 0.8?** In our car, with one navigation app (Yanosik), the map on the driver display came slowly with 0.8.9-mapback2, and CarPlay's own screen stuttered. Back on 0.6.17-mapback all was well.
+We do not know why, and there is no log of it: it may be our car only. So the two things that were missing are added to the version that works for us.
 
-For an **IHU 3.2**. Both were found and first done by ZsomborRajki in [OnlyCarPlay](https://github.com/ZsomborRajki/OnlyCarPlay), and are written anew here for the engine of CarPlay Full.
+## New in 0.6.17-auto
 
-* **Full view by itself after the car was started.** If CarPlay Full was the app that you had open last, the unit opens it again as it starts, but only as a small bar. Now it goes to full view from there, once, as soon as the
-  iPhone is connected and neither the reversing camera nor a call or a message needs the screen. Not if you have opened something else meanwhile, and not later than 5 minutes after the start.
-* **An iPhone or an adapter that was connected before the app gets the full size without being unplugged.** It is made to connect once more, which takes about 10 seconds, with an adapter up to 15. Before, CarPlay stayed small until you unplugged it.
-  This needs the CarPlay program `4971FD1F`. With `0F5D5C05`, the other one of an IHU 3.2, you have to unplug it as before. The log says which one your car has: `this DiPO.exe is ...`.
+* **Full view by itself after the car was started,** on an **IHU 3.2**. If CarPlay Full was the app that you had open last, the unit opens it again as it starts, but only as a small bar. Now it goes to full view from there, about three
+  seconds after the iPhone has connected, when neither the reversing camera nor a call or a message needs the screen. If the car's own CarPlay page comes up first, it asks at once: in two logs of another car the unit closed the app
+  less than a second after that page. Not if you have opened something else meanwhile, and not later than 5 minutes after the start. After three starts in a row that ended within two minutes of that, the next one stays a bar.
+  Found and first done by ZsomborRajki in [OnlyCarPlay](https://github.com/ZsomborRajki/OnlyCarPlay), and written anew here.
 
-Both stop by themselves if they go wrong again and again: after three starts in a row that ended within two minutes of going to full view, the next one stays a bar. After connecting once more has gone wrong
-twice in a row, it is not done any more: then you have to unplug as before.
+An iPhone or an adapter that has connected **before** the app was there still gets the small picture, as before: unplug it once and connect it again.
 
-## From 0.8.9-mapback
+## New in 0.6.17-mapback3
 
-* **The map comes back by itself.** If it has gone while the iPhone stays connected, it is tried again after 10 seconds, then after 30, and then every 90 for as long as the iPhone is connected. Only if 20 tries in a row get no answer, it
-  waits for the next connection.
+It is in 0.6.17-auto too.
+
+* **The map keeps coming back.** If it has gone while the iPhone stays connected, it is tried again after 10 seconds, then after 30, and then every 90 for as long as the iPhone is connected. 0.6.17-mapback gave up after three times.
+  Only if 20 tries in a row get no answer, it waits for the next connection.
 * **The map stays after a gap in the radio link.** With a wireless adapter CarPlay's pictures can stop for a moment, and come all at once afterwards. That was taken for a middle screen that is
   too slow, and the map was turned off. So it was in the emulator; there is no log of it from a car yet.
-* **Full view comes back after a message of the car's, and after the reversing camera with no iPhone there.** Without this the app stays in its tile. Both are
-  [alew3's fixes](https://github.com/nis057489/Sensus-CarPlay-Core/pull/10), written anew for the engine of 0.8.9.
-* **The iPhone is not asked for the map while the camera, a call or a message has the screen,** and one answer that looks wrong does not end the asking for good: it is asked up to three times for
-  each connection. In a car where asking really ends CarPlay's picture, that is up to three breaks instead of one.
-* **The map stays after the reversing camera.** That is [neexbeast's change](https://github.com/nis057489/Sensus-CarPlay-Core/pull/13), which came into the engine just after 0.8.9.
+* **The map stays with the processor after a short drive.** If the app was closed before the map had had 100 pictures, the next start gave the map to the car's video chip, which CarPlay's own picture needs, and that for good. Where it has
+  happened already, the processor tries it once more by itself.
 
-**Not fixed here:** if the iPhone or the adapter itself ends the map, it only comes back with the next connection. Some owners also lose the map after a warning of the car's, as of an open door or
-the parking sensors ([#36](https://github.com/nis057489/Sensus_Fullscreen_Carplay/issues/36)): nothing has been done about that in this version. A head unit that is really too slow for the map may stutter for a moment every 90 seconds: turn the
+## From 0.6.17-mapback
+
+* **Full view comes back after a message of the car's, and after the reversing camera with no iPhone there.** Both are [alew3's fixes](https://github.com/nis057489/Sensus-CarPlay-Core/pull/10).
+* **Full view each time you open the app,** and the map stays after the reversing camera.
+
+**Not fixed here:** if the iPhone or the adapter itself ends the map, it only comes back with the next connection. A head unit that is really too slow for the map may stutter for a moment every 90 seconds: turn the
 map off then.
-
-Everything else is 0.8.9's own: full view whenever it is opened (also by alew3), fixes for wireless adapters by [alew3](https://github.com/alew3), and what the map shows can be chosen in the settings.
 
 ## Which adapters show the map?
 
-All of it was with 0.6.16-type111 and an **IHU 3.2**. The Carlinkit showed it with 0.6.17-mapback too; nobody has told us of 0.8.9-mapback yet.
+All of it was with 0.6.16-type111 and an **IHU 3.2**. The Carlinkit showed it with 0.6.17-mapback too.
 
 | Connected with | Map on the driver display |
 |---|---|
@@ -52,13 +53,11 @@ It is not a release of nis057489: please do not report its faults there.
 
 ## Try it while parked
 
-1. Open the app with the adapter or the iPhone connected already: it says that the iPhone connects once more, and CarPlay comes in the full size within about 15 seconds.
-2. Unplug the adapter and connect it again: CarPlay comes back, and the map too. After the home button the app stays in its tile now, also when the adapter comes back: open it for full view.
-3. Put it into reverse for ten seconds and back: CarPlay is in full view again, and the map between the gauges is there, or comes back within a minute.
-4. In full view, plug something into the other USB port: the car shows a message, and full view comes back by itself after it.
-5. Leave CarPlay Full open, lock the car and leave it until the unit has switched off, which can take a while. Then get in, start the car and touch nothing: CarPlay comes in full view by itself.
+1. Open the app, unplug the adapter and connect it again: CarPlay comes in the full size, and the map too.
+2. Put it into reverse for ten seconds and back: CarPlay is in full view again, and the map between the gauges is there, or comes back within a minute.
+3. Leave CarPlay Full open, lock the car and leave it until the unit has switched off, which can take a while. Then get in, start the car and touch nothing: CarPlay comes in full view by itself.
 
-If CarPlay closes, stays black, the iPhone does not come back or the car's own CarPlay page comes up, take **0.8.9-mapback** or **0.6.17-mapback** from **Versions** and tell us.
+If CarPlay closes, stays black or the car's own CarPlay page comes up over it, take **0.6.17-mapback3** or **0.6.17-mapback** from **Versions** and tell us.
 
 ## If the map goes
 
@@ -71,7 +70,7 @@ If CarPlay closes, stays black, the iPhone does not come back or the car's own C
 In **Homebrew** on the head unit: **Repositories**, **Add repository**, `ppftt/carplay-test`. Then take **CarPlay Full** from it. Your settings stay.
 Restart the head unit afterwards: code of the version before stays in its memory until then.
 
-To go back: **Versions** has 0.8.9-mapback, 0.6.17-mapback, 0.6.16-type111 and the unchanged 0.6.16, or take CarPlay Full from its own repository again. Restart the head unit then too.
+To go back: **Versions** has 0.6.17-mapback3, 0.6.17-mapback, 0.8.9-mapback2, 0.8.9-mapback, 0.6.16-type111 and the unchanged 0.6.16, or take CarPlay Full from its own repository again. Restart the head unit then too.
 
 ## Licence
 

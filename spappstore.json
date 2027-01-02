@@ -6,19 +6,43 @@
     {
       "id": "0x000000DB",
       "name": "CarPlay Full",
-      "version": "0.8.9-mapback2",
-      "versionCode": 51,
-      "summary": "TEST, NOT run in a car yet: 0.8.9 with full view by itself after the car starts, and no unplugging for the full size (IHU 3.2). Try it parked. 0.6.17-mapback ran in our car.",
+      "version": "0.6.17-auto",
+      "versionCode": 53,
+      "summary": "Full view by itself after the car was started (IHU 3.2), and the map on the driver display keeps coming back. Not run in a car yet",
       "author": "nis057489, changed by ppftt",
-      "url": "packages/0x000000DB-0.8.9-mapback2.zip",
-      "size": 484711,
-      "sha256": "d00586a8f48de5cd4584ef952877b22d88856112ed4b6eef2ced66d17861b4f5",
+      "url": "packages/0x000000DB-0.6.17-auto.zip",
+      "size": 473020,
+      "sha256": "a78387f2c4b70a2f701fd51a8fa1b9f4decc81d2c8c1e2b2b993cc0bae1bff38",
       "ihu": [
         "3.0",
         "3.1",
         "3.2"
       ],
       "versions": [
+        {
+          "version": "0.6.17-mapback3",
+          "versionCode": 52,
+          "url": "packages/0x000000DB-0.6.17-mapback3.zip",
+          "size": 471330,
+          "sha256": "96918c7222c0cfe17aec4a2a55064909c8b61f38f21188909126e25e17560d01",
+          "ihu": [
+            "3.0",
+            "3.1",
+            "3.2"
+          ]
+        },
+        {
+          "version": "0.8.9-mapback2",
+          "versionCode": 51,
+          "url": "packages/0x000000DB-0.8.9-mapback2.zip",
+          "size": 484711,
+          "sha256": "d00586a8f48de5cd4584ef952877b22d88856112ed4b6eef2ced66d17861b4f5",
+          "ihu": [
+            "3.0",
+            "3.1",
+            "3.2"
+          ]
+        },
         {
           "version": "0.8.9-mapback",
           "versionCode": 50,

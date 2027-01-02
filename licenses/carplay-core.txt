@@ -30,14 +30,10 @@ The iPhone's map on the driver display comes from Lysview 2.0 (https://github.co
 with the H.264 decoder of FFmpeg 7.1.6 (https://ffmpeg.org), unmodified, by the FFmpeg developers: GNU Lesser General Public License 2.1 or later, see
 "ffmpeg-COPYING.LGPLv2.1". Its source is in third_party/ffmpeg.
 
-How an iPhone is made to connect once more on an IHU 3.2, with the places for it (core/rejoin32.c, core/inside.c, core/into.c), and full view by itself after the car was started (example/shell.cpp), are from
-OnlyCarPlay by ZsomborRajki (https://github.com/ZsomborRajki/OnlyCarPlay), under version 2, written anew for this core.
+Full view by itself after the car was started (example/shell.cpp) is from OnlyCarPlay by ZsomborRajki (https://github.com/ZsomborRajki/OnlyCarPlay), under version 2, written anew for this core.
 
 How that map gets onto the driver display of an IHU 3.0 (core/display30.c, and the places for it in core/into.c), and that the CarPlay program 08B3C81F has the same places as D9E75D0D, is from
 mazzarin's Stormbreaker 0.1.16. What an iPhone on a wireless adapter does there is from mazzarin's Mjolnir 0.1.33. Both: https://github.com/mazzarin/sensus-apps, under version 2.
-Three corrections were found by dkholode, in Mjolnir 0.1.32: the display's mode is read anew at once (core/graph30.c), waiting pictures use the same places again (core/video.c), and
-a long swipe from outside stays outside (core/touch.c). Two are from Stormbreaker 0.2.0: a draw that ends after the filters were given up (core/graph30.c), and what the car has drawn
-in a borrowed layer (core/display30.c). The same place, under version 2.
 
 The small runtime and CE build tools are by X119 and OpenIHU contributors: see openihu.txt (MIT).
 Credit to sls13n for Sensus Qt interface research (MIT).
