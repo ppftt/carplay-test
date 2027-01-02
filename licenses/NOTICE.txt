@@ -1,7 +1,9 @@
 CarPlay Full | Personal, noncommercial project
 A changed copy of Lysview (https://github.com/Lystic317/lysviewv2.0), cut down to CarPlay in full view. Changed by nis057489 in December 2026.
 
-This is a test version, 0.8.9-mapback, changed by ppftt on 1 January 2027: the return of the map on the driver display (carplay-core/core/map.c,
+This is a test version, 0.8.9-mapback2, changed by ppftt on 1 and 2 January 2027: an iPhone that was connected before the app connects once more on an IHU 3.2
+(carplay-core/core/rejoin32.c), and full view by itself after the car was started (carplay-core/example/shell.cpp), both after OnlyCarPlay by ZsomborRajki
+(https://github.com/ZsomborRajki/OnlyCarPlay, GNU General Public License version 2); the return of the map on the driver display (carplay-core/core/map.c,
 carplay-core/core/ring.c), the way back to full view after a message and after the camera, from alew3's change (carplay-core/core/turn.c), and a
 sentence of the page about the map (qml/main.qml). It is not a release of nis057489.
 Experimental. Not affiliated with Volvo or Apple.
